@@ -1,0 +1,1880 @@
+import { supportedEfforts } from './model-capabilities.mjs';
+import { applyModelCatalog, selectModel } from './model-catalog.mjs';
+import { splitModels } from './model-groups.mjs';
+import { SettingsDialog } from './settings-dialog';
+import { SetupGuide, SetupDialog, useRecheck } from './setup-guide';
+import { channelStatus, anyChannelReady } from './channel-status.mjs';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MotionConfig, motion } from 'framer-motion';
+import {
+  api,
+  read,
+  write,
+  mergeGroup,
+  preferredGroupId,
+  cumulativeCost,
+  followScroll,
+  draftKey,
+  demoMode,
+} from './core.mjs';
+import {
+  Any,
+  Icon,
+  Switch,
+  Segmented,
+  SelectMenu,
+  Dialog,
+  Markdown,
+  PublicProgress,
+  LivePublicProgress,
+  money,
+  avatarUrl,
+  whoColor,
+} from './ui';
+import {
+  SearchDrawer,
+  ContextDrawer,
+} from './drawers';
+import './style.css';
+import { GameWindow, useGameWindow } from './game-window';
+import { createGroupFlow } from './new-group.mjs';
+import { effortKey, resolveEffort, buildModelEffortOverrides } from './effort-core.mjs';
+import { createSendGate } from './game-window-core.mjs';
+import { InputHeightGrip, MentionInput, MentionInputHandle } from './mention-input';
+import { useTheme } from './theme';
+import { AttachmentPickerHandle, ChatAttachmentPicker, AttachmentCards, normalizeChatAttachments } from './chat-attachments';
+import { activityLabel } from './activity-label.mjs';
+import { shortModel, shortEffort, formatTime, groupActivity, isLongReply, exportMarkdown, downloadMarkdown } from './chat-convenience';
+
+function App() {
+  const [boot, setBoot] = useState<Any>();
+  const [cache, setCache] = useState<Any>({});
+  const [gid, setGid] = useState('');
+  const [channels, setChannels] = useState<Record<string, string>>({});
+  const channel = channels[gid] ?? read('channel:' + gid, 'gemini');
+  const setChannel = (value: string) => {
+    setChannels(current => ({ ...current, [gid]: value }));
+    try { write('channel:' + gid, value); } catch { notify('默认通道暂时只在本页保留，浏览器存储不可用。'); }
+  };
+  const [model, setModel] = useState('');
+  const [efforts, setEfforts] = useState<Any>(() => read('effortsByModel', {}));
+  const [legacyEffort] = useState(() => read('effort', 'high'));
+  const { themeMode, setThemeMode, resolvedTheme } = useTheme();
+  const [sidebar, setSidebar] = useState(true);
+  const [panel, setPanel] = useState('');
+  const [setupFor, setSetupFor] = useState<Any>(null); // 选了没接好的通道时弹出的接入小窗
+  const recheck = useRecheck(setBoot);
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [creatingInstance, setCreatingInstance] = useState(false);
+  const [freeTalkOpen, setFreeTalkOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('');
+  const [groupQuery, setGroupQuery] = useState('');
+  const [expandedPresets, setExpandedPresets] = useState<Record<string, boolean>>({});
+  const [drafts, setDrafts] = useState<Any>({});
+  const [reply, setReply] = useState<Any>({});
+  const [toastGroup, setToastGroup] = useState('');
+  const [toast, setToast] = useState('');
+  const [offline, setOffline] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [newBelow, setNewBelow] = useState(false);
+  const [dialog, setDialog] = useState<Any>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [selecting, setSelecting] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  const draftsRef = useRef<Any>({});
+  draftsRef.current = drafts;
+  const scroll = useRef<HTMLDivElement>(null);
+  const input = useRef<MentionInputHandle>(null);
+  const attachmentPicker = useRef<AttachmentPickerHandle>(null);
+  const groupMenuRef = useRef<HTMLDivElement>(null);
+  const freeTalkRef = useRef<HTMLDivElement>(null);
+  const groupTriggerRef = useRef<HTMLButtonElement>(null);
+  const freeTalkTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const near = useRef(true);
+  const active = useRef(gid);
+  const activeChannel = useRef(channel);
+  activeChannel.current = channel;
+  const bootref = useRef(boot);
+  const askResolve = useRef<Any>(null);
+  const requestVersion = useRef<Any>({});
+  const pendingMutations = useRef<Any>({});
+  const revisions = useRef<Record<string, string>>({});
+  const unread = useRef(0);
+
+  active.current = gid;
+  bootref.current = boot;
+
+  const notify = useCallback((s: string) => setToast(s), []);
+  const game = useGameWindow(notify, () => input.current?.focus());
+  const sendGate = useRef(createSendGate());
+  const groupCreator = useRef(createGroupFlow());
+  const instanceCreateGate = useRef(false);
+  const focusNewGroup = useRef('');
+
+  const merge = useCallback((id: string, r: Any) => {
+    setCache((c: Any) => mergeGroup(c, id, r));
+    if (r.group) {
+      setBoot((b: Any) =>
+        b
+          ? {
+              ...b,
+              state: {
+                ...b.state,
+                groups: b.state.groups.some((g: Any) => g.id === id)
+                  ? b.state.groups.map((g: Any) => (g.id === id ? r.group : g))
+                  : [r.group, ...b.state.groups],
+              },
+            }
+          : b
+      );
+    }
+  }, []);
+
+  const modelsUpdated = useCallback((catalog: Any) => {
+    // Invalidate outstanding polls before updating both global and per-group rosters.
+    for (const id of Object.keys(requestVersion.current)) requestVersion.current[id]++;
+    revisions.current = {};
+    setBoot((b: Any) => b ? { ...b, state: { ...b.state, agents: applyModelCatalog(b.state.agents, catalog) } } : b);
+    setCache((current: Any) => Object.fromEntries(Object.entries(current).map(([id, value]: [string, Any]) => [id, value.agents ? { ...value, agents: applyModelCatalog(value.agents, catalog) } : value])));
+    window.dispatchEvent(new Event('group-updated'));
+  }, []);
+
+  const load = useCallback(async () => {
+    const b = await api('/api/bootstrap');
+    for (const id of Object.keys(requestVersion.current)) requestVersion.current[id]++;
+    revisions.current = {};
+    setBoot(b);
+    setCache((current: Any) => Object.fromEntries(Object.entries(current).map(([id, value]: [string, Any]) => [id, value.agents ? {
+      ...value, agents: b.state.agents.reduce((roster: Any[], base: Any) => applyModelCatalog(roster, { agentId: base.id, models: base.models, modelEfforts: base.modelEfforts, discovery: base.modelDiscovery }), value.agents),
+    } : value])));
+    const id = preferredGroupId(b.state, active.current || read('activeGroupId', ''));
+    setGid(id);
+    const g = b.state.groups.find((g: Any) => g.id === id);
+    if (id === b.state.activeGroupId) merge(id, { ...b, group: g });
+    else merge(id, await api('/api/groups/live?groupId=' + encodeURIComponent(id)));
+  }, [merge]);
+
+  useEffect(() => {
+    load().catch((e) => notify(e.message));
+  }, [load, notify]);
+
+  useEffect(() => {
+    if (gid) {
+      try { write('activeGroupId', gid); } catch { /* Storage may be blocked; switching still works. */ }
+    }
+  }, [gid]);
+
+  useEffect(() => {
+    if (!panel) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const timer = setTimeout(() => (document.querySelector<HTMLElement>('.drawer [data-drawer-autofocus]') || document.querySelector<HTMLElement>('.drawer button, .drawer input'))?.focus(), 0);
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setPanel('');
+    };
+    document.addEventListener('keydown', key);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('keydown', key);
+      previous?.focus();
+    };
+  }, [panel]);
+
+  useEffect(() => {
+    if (!groupMenuOpen && !freeTalkOpen && !moreOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (groupMenuOpen && !groupMenuRef.current?.contains(e.target as Node)) setGroupMenuOpen(false);
+      if (freeTalkOpen && !freeTalkRef.current?.contains(e.target as Node)) setFreeTalkOpen(false);
+      if (moreOpen && !moreRef.current?.contains(e.target as Node)) setMoreOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        e.preventDefault();
+        if (groupMenuOpen) groupTriggerRef.current?.focus();
+        if (freeTalkOpen) freeTalkTriggerRef.current?.focus();
+        if (moreOpen) moreTriggerRef.current?.focus();
+        setGroupMenuOpen(false);
+        setFreeTalkOpen(false);
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [groupMenuOpen, freeTalkOpen, moreOpen]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), toastGroup ? 6500 : 3500);
+    return () => clearTimeout(t);
+  }, [toast, toastGroup]);
+
+  useEffect(() => {
+    if (!gid) return;
+    let disposed = false, busy = false, wakeAgain = false, running = false, failures = 0;
+    let timer: number;
+    async function poll() {
+      if (disposed) return;
+      if (busy) { wakeAgain = true; return; }
+      if (pendingMutations.current[gid]) { timer = window.setTimeout(poll, 1200); return; }
+      busy = true;
+      const version = (requestVersion.current[gid] || 0) + 1;
+      requestVersion.current[gid] = version;
+      try {
+        const since = revisions.current[gid];
+        const r = await api('/api/groups/live?groupId=' + encodeURIComponent(gid) + (since ? '&since=' + encodeURIComponent(since) : ''));
+        if (!disposed && !pendingMutations.current[gid] && version === requestVersion.current[gid]) {
+          if (r.revision) revisions.current[gid] = r.revision;
+          running = Boolean(r.live?.running);
+          merge(gid, r);
+          if (failures >= 3) notify('服务已恢复，已重新读取任务状态；如回复未完成，请检查后再发送。');
+          failures = 0;
+          setOffline(false);
+        }
+      } catch {
+        if (!disposed && ++failures >= 3) setOffline(true);
+      } finally {
+        busy = false;
+        if (!disposed) {
+          const interval = wakeAgain ? 0 : running || failures ? 1200 : document.hidden ? 15000 : 8000;
+          wakeAgain = false;
+          timer = window.setTimeout(poll, interval);
+        }
+      }
+    }
+    const wake = () => { clearTimeout(timer); void poll(); };
+    poll();
+    window.addEventListener('focus', wake);
+    window.addEventListener('group-updated', wake);
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('group-updated', wake);
+      document.removeEventListener('visibilitychange', wake);
+    };
+  }, [gid, merge, notify]);
+
+  useEffect(() => {
+    if (demoMode) return;
+    const es = new EventSource('/api/events');
+    const handler = (e: MessageEvent) => {
+      try {
+        const evt = JSON.parse(e.data);
+        if (!['run-finished', 'run-idle', 'notion-approval'].includes(evt.type)) return;
+        if (evt.groupId === active.current) window.dispatchEvent(new Event('group-updated'));
+        else if (evt.type === 'run-finished' && evt.groupId) {
+          const id = evt.groupId;
+          const version = (requestVersion.current[id] || 0) + 1;
+          requestVersion.current[id] = version;
+          api('/api/groups/live?groupId=' + encodeURIComponent(id)).then(r => {
+            if (version === requestVersion.current[id] && !pendingMutations.current[id] && bootref.current?.state.groups.some((group: Any) => group.id === id)) merge(id, r);
+          }).catch(() => {});
+        }
+        const pip = game.controller.current?.window;
+        const watching = !document.hidden || (pip && !pip.closed && !pip.document.hidden && pip.document.hasFocus());
+        if (evt.groupId === active.current && watching && evt.type === 'run-finished') return;
+        const cfg = bootref.current?.state.notify;
+        if (cfg?.enabled === false) return;
+        setToastGroup(evt.groupId || '');
+        notify(evt.body || evt.title || '有一轮回复完成');
+        unread.current++;
+        document.title = `(${unread.current}) 多 AI 群聊`;
+        if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+          const n = new Notification(evt.title || '回复完成', { body: evt.body });
+          n.onclick = () => {
+            window.focus();
+            setGid(evt.groupId);
+            n.close();
+          };
+        } else if (document.hidden) {
+          api('/api/settings/notify', { mac: { title: evt.title, body: evt.body } }).catch(() => {});
+        }
+        if (cfg?.sound) {
+          const ac = new AudioContext();
+          const o = ac.createOscillator();
+          const v = ac.createGain();
+          o.connect(v);
+          v.connect(ac.destination);
+          v.gain.value = 0.035;
+          o.frequency.value = 660;
+          o.start();
+          o.stop(ac.currentTime + 0.15);
+          o.onended = () => ac.close();
+        }
+      } catch {}
+    };
+    es.onmessage = handler;
+    es.addEventListener('run-finished', handler);
+    es.addEventListener('run_finished', handler);
+    es.addEventListener('inactivity', handler);
+    return () => es.close();
+  }, [notify]);
+
+  const cur = cache[gid] || {};
+  const g = cur.group || boot?.state.groups.find((x: Any) => x.id === gid);
+  const baseAgents: Any[] = boot?.state.agents || [];
+  const agents: Any[] = cur.agents || [...baseAgents, ...(g?.agentInstances || []).filter((a: Any) => !a.removedAt).flatMap((instance: Any) => {
+    const base = baseAgents.find((a: Any) => a.id === instance.baseAgentId);
+    return base ? [{ ...base, ...instance }] : [];
+  })];
+  const agent = agents.find((a: Any) => a.id === channel) || agents[0];
+  const messages: Any[] = g?.messages || [];
+  const live = cur.live || {};
+
+  const getDraft = (key: string, fallback = '') =>
+    Object.hasOwn(draftsRef.current, key) ? draftsRef.current[key] : read(key, fallback);
+
+  const saveDraft = (key: string, value: string) => {
+    draftsRef.current = { ...draftsRef.current, [key]: value };
+    setDrafts(draftsRef.current);
+    try {
+      write(key, value);
+    } catch {
+      notify('浏览器存储已满，草稿暂时只在本页保留，请复制备份。');
+    }
+  };
+
+  const draft = getDraft(draftKey(gid));
+  const attachmentDraft = getDraft('attachments:' + gid, '[]');
+  const { attachments, attachmentError } = useMemo(() => {
+    try { return { attachments: normalizeChatAttachments(JSON.parse(attachmentDraft)), attachmentError: '' }; }
+    catch { return { attachments: [], attachmentError: '附件草稿无法读取，请重新选择文件；原草稿仍保留。' }; }
+  }, [attachmentDraft]);
+  const saveAttachments = (items: Any[]) => saveDraft('attachments:' + gid, JSON.stringify(items));
+
+  useEffect(() => {
+    if (!gid || !agents.length) return;
+    if (!agents.some((a: Any) => a.id === channel)) setChannel(agents[0].id);
+  }, [gid, agents.map((a: Any) => a.id).join('|')]);
+
+  useEffect(() => {
+    if (!agent) return;
+    const selected = selectModel(agent, read('pick:' + agent.id, agent.defaultModel));
+    setModel(selected);
+    try { write('pick:' + agent.id, selected); } catch { /* Keep in-memory selection. */ }
+  }, [agent?.id, JSON.stringify(agent?.models), agent?.defaultModel]);
+
+  useEffect(() => {
+    try { write('effortsByModel', efforts); } catch { notify('档位暂时只在本页保留，浏览器存储不可用。'); }
+  }, [efforts]);
+
+  useEffect(() => {
+    near.current = true;
+    setNewBelow(false);
+    requestAnimationFrame(() => {
+      if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    });
+    unread.current = 0;
+    document.title = g?.name || '多 AI 群聊';
+  }, [gid, g?.name]);
+
+  useEffect(() => {
+    if (followScroll(near.current, Boolean(window.getSelection()?.toString()))) {
+      if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    } else {
+      setNewBelow(true);
+    }
+  }, [messages.length]);
+
+  useEffect(() => {
+    if (!gid || g?.id !== gid || focusNewGroup.current !== gid) return;
+    const frame = requestAnimationFrame(() => {
+      if (active.current !== gid) return;
+      input.current?.focus();
+      focusNewGroup.current = '';
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [gid, g?.id]);
+
+  const ask = (title: string, desc = '', fields: Any[] = [], extra: Any = {}) =>
+    new Promise<Any>((resolve) => {
+      askResolve.current = resolve;
+      setDialog({ key: crypto.randomUUID(), title, desc, fields, ...extra });
+    });
+
+  const closeAsk = (value: Any) => {
+    setDialog(null);
+    askResolve.current?.(value);
+  };
+
+  const action = async (path: string, body: Any = {}) => {
+    const id = body.groupId || gid;
+    requestVersion.current[id] = (requestVersion.current[id] || 0) + 1;
+    pendingMutations.current[id] = (pendingMutations.current[id] || 0) + 1;
+    try {
+      const r = await api(path, body);
+      merge(id, r);
+      return r;
+    } finally {
+      pendingMutations.current[id]--;
+      requestVersion.current[id] = (requestVersion.current[id] || 0) + 1;
+      delete revisions.current[id];
+      window.dispatchEvent(new Event('group-updated'));
+    }
+  };
+
+  const safe = (fn: () => Promise<Any>) => fn().catch((e) => notify(e.message));
+
+  const jump = (seq: number) => {
+    near.current = false;
+    setCollapsed(current => ({ ...current, [gid + ':' + seq]: false }));
+    requestAnimationFrame(() => {
+      const el = document.getElementById('floor-' + seq);
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el?.focus({ preventScroll: true });
+    });
+  };
+
+  const send = () =>
+    safe(async () => {
+      if (offline || (!draft.trim() && !attachments.length)) return;
+      if (live.storageError) throw Error(live.storageError);
+      if (attachmentError) throw Error(attachmentError);
+      if (attachments.length && !boot?.capabilities?.chatAttachments) throw Error('当前服务尚未支持 Markdown 附件，请更新服务后再发送；文字和附件草稿已保留。');
+      if (!sendGate.current.enter()) return;
+      const id = gid;
+      const text = draft;
+      setSending(true);
+      try {
+        const payload = {
+          groupId: id,
+          content: text,
+          attachments,
+          replyToSeq: reply[id] || undefined,
+          selectedAgentIds: [agent?.id],
+          ...buildModelEffortOverrides(agents, agent?.id, model, efforts, legacyEffort, read),
+        };
+        if (boot?.capabilities?.promptPreview) {
+          const preview = await api('/api/chat/preview', payload);
+          if (preview.large) {
+            if (game.win) game.back();
+            const details = preview.members.map((m: Any) => `@${m.handle} 约 ${m.tokens.toLocaleString()} tokens（补读 ${m.unreadCount} 层）`).join('；');
+            if (!(await ask(`向「${g?.name || '本群'}」发送长内容？`, `${details}。这是公开输入估算，不含个人会话历史及工具；可能超过所选模型窗口，每位 AI 会分别消耗额度。可以取消后拆分附件或将无关旧楼层设为对 AI 隐身。`, [], { confirmText: '继续发送' }))) return;
+          }
+        }
+        const sent = await action('/api/chat/send', payload);
+        if (sent?.unknownMentions?.length) notify(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`);
+        if (getDraft(draftKey(id)) === text) saveDraft(draftKey(id), '');
+        if (getDraft('attachments:' + id, '[]') === attachmentDraft) saveDraft('attachments:' + id, '[]');
+        setReply((r: Any) => ({ ...r, [id]: undefined }));
+        near.current = true;
+      } finally {
+        sendGate.current.leave();
+        setSending(false);
+      }
+    });
+
+  const latestSeq = messages.length ? messages[messages.length - 1].seq : 0;
+  const startSeqField = () => ({ label: '从第几楼开始读', value: '', type: 'number', placeholder: `留空＝从现在开始；填 1＝从头读（1–${latestSeq || 1}）` });
+  const readStartSeq = (raw: string) => {
+    const text = String(raw || '').trim().replace(/^#/, '');
+    if (!text) return undefined;
+    const n = Number(text);
+    if (!Number.isInteger(n) || n < 1) throw Error('起始楼层要填正整数，留空表示从现在开始。');
+    return n;
+  };
+
+  const hideRange = () => safe(async () => {
+    if (!latestSeq) return;
+    const choice = await ask('一段楼层对 AI 隐身', '隐身的楼层 AI 补读时会跳过，消息本身保留，随时能恢复。系统通知和报错本来就不给 AI 看，不受影响。', [
+      { label: '从第几楼', value: '1', type: 'number' },
+      { label: '到第几楼', value: String(latestSeq), type: 'number' },
+      { label: '操作', value: 'hide', options: [{ value: 'hide', label: '对 AI 隐身' }, { value: 'show', label: '恢复可见' }] },
+    ], { confirmText: '执行' });
+    if (!choice) return;
+    const from = readStartSeq(choice[0]), to = readStartSeq(choice[1]);
+    if (!from || !to) throw Error('起止楼层都要填。');
+    const r = await action('/api/messages/ignore-range', { groupId: gid, from, to, ignored: choice[2] === 'hide' });
+    notify(`#${Math.min(from, to)}–#${Math.max(from, to)}：${r.changed ?? 0} 楼已${choice[2] === 'hide' ? '对 AI 隐身' : '恢复可见'}。`);
+  });
+
+  const createInstance = (baseAgentId: string) => safe(async () => {
+    if (instanceCreateGate.current) return;
+    instanceCreateGate.current = true;
+    const id = gid;
+    setCreatingInstance(true);
+    try {
+      if (live.running) throw Error('请等本群本轮回复结束后添加 AI。');
+      if (game.win) game.back();
+      const base = agents.find(a => a.id === baseAgentId);
+      const choice = await ask(`加一个 ${base?.handle || 'AI'}？`, `个人会话、模型与原成员独立；不会自动发言，也不会继承其他 AI 的私人工具记录。本群现在到 #${latestSeq}。`, [
+        startSeqField(),
+      ], { confirmText: '添加 AI' });
+      if (!choice) return;
+      const start = readStartSeq(choice[0]);
+      const r = await action('/api/groups/instances', { groupId: id, baseAgentId, startSeq: start });
+      if (!r.agent?.id) throw Error('服务未返回新会话，请更新服务后重试。');
+      if (active.current === id) setChannel(r.agent.id);
+      notify(`已添加 @${r.agent.handle}，${start ? `首次发言从 #${start} 开始补读（隐身楼层跳过）` : '只读添加之后的新消息'}。`);
+    } finally { instanceCreateGate.current = false; setCreatingInstance(false); }
+  });
+
+  const manageInstance = (member: Any) => safe(async () => {
+    const id = gid;
+    if (live.running) throw Error('请等本群本轮回复结束后管理 AI。');
+    if (game.win) game.back();
+    const choice = await ask(`管理 @${member.handle}`, '改名后请用新名字 @；移除成员会保留已有消息与用量记录。', [
+      { label: '操作', value: 'rename', options: [{ value: 'rename', label: '改名' }, { value: 'remove', label: '移出本群' }] },
+      { label: '成员名（改名时使用）', value: member.handle },
+    ]);
+    if (!choice) return;
+    const operation = choice[0];
+    if (operation === 'remove' && !(await ask(`移除 @${member.handle}？`, '移除后不能继续 @ 此成员；群里已有消息和用量记录保留。', [], { danger: true, confirmText: '移除成员' }))) return;
+    await action(`/api/groups/instances/${operation}`, { groupId: id, agentId: member.id, handle: choice[1] });
+    if (operation === 'remove' && active.current === id && channel === member.id) setChannel(member.baseAgentId);
+    notify(operation === 'remove' ? '已移除成员，历史消息保留。' : '成员已改名，请使用新名字 @。');
+  });
+
+  const reset = (agentId?: string) =>
+    safe(async () => {
+      if (live.running) {
+        notify('请先立即叫停，等待本轮结束后再重开会话。');
+        return;
+      }
+      const targetName = agentId ? agents.find((a) => a.id === agentId)?.handle || '这个 AI' : '全员';
+      const choice = await ask(`重开「${targetName}」会话？`, `个人会话清空，群聊历史消息保留。本群现在到 #${latestSeq}。`, [startSeqField()], { confirmText: '重开会话' });
+      if (!choice) return;
+      const start = readStartSeq(choice[0]);
+      await action('/api/groups/reset-agent', { groupId: gid, agentId: agentId || 'all', startSeq: start });
+      notify(`已重开${targetName}会话${start ? `，下次从 #${start} 开始读` : ''}`);
+    });
+
+  const undoNotion = (msgId: string) =>
+    safe(async () => {
+      if (!(await ask('撤回 Notion 写入？', '将恢复写入前备份正文；若是新建页面则移入回收站。'))) return;
+      const r = await action('/api/notion/undo', { groupId: gid, msgId });
+      if (r.needForce && (await ask('远端页面已有后续修改', '继续撤回会覆盖后来修改的内容，是否仍然强制撤回？', [], { danger: true }))) {
+        const r2 = await action('/api/notion/undo', { groupId: gid, msgId, force: true });
+        notify(r2.ok ? '已撤回 Notion 写入' : r2.error || '部分写入未撤回');
+      } else if (!r.needForce) {
+        notify(r.ok ? '已撤回 Notion 写入' : r.error || '部分写入未撤回');
+      }
+    });
+
+  const createNewGroup = () =>
+    safe(() => groupCreator.current.create({
+      groups: bootref.current?.state.groups || [],
+      request: (name: string) => api('/api/groups', { name }),
+      busy: setCreatingGroup,
+      activate: (r: Any) => {
+        merge(r.group.id, r);
+        focusNewGroup.current = r.group.id;
+        setGid(r.group.id);
+        setGroupMenuOpen(false);
+        setFreeTalkOpen(false);
+        setPanel('');
+      },
+    }));
+
+  const renameGroup = (grp: Any) =>
+    safe(async () => {
+      const v = await ask('修改群聊名称', '', [{ label: '名称', value: grp.name }]);
+      if (v && v[0]?.trim()) {
+        await api('/api/groups/rename', { groupId: grp.id, name: v[0].trim() });
+        await load();
+      }
+    });
+
+  const deleteGroup = (grp: Any) =>
+    safe(async () => {
+      if (
+        await ask(
+          `删除「${grp.name}」？`,
+          '将永久删除该群的全部聊天记录，无法撤销。不会删除远端 Notion 页面。',
+          [],
+          { danger: true, confirmText: '确认删除' }
+        )
+      ) {
+        await api('/api/groups/delete', { groupId: grp.id });
+        await load();
+      }
+    });
+
+  const jumpOwn = (direction: number) => {
+    const rows = messages.filter(m => m.role === 'user');
+    const focused = document.activeElement?.closest<HTMLElement>('article[id^="floor-"]');
+    const focusedSeq = focused ? Number(focused.id.slice(6)) : null;
+    const center = scroll.current ? scroll.current.getBoundingClientRect().top + scroll.current.clientHeight / 2 : 0;
+    const candidates = rows.filter(m => focusedSeq !== null ? (direction < 0 ? m.seq < focusedSeq : m.seq > focusedSeq) : (() => {
+      const rect = document.getElementById('floor-' + m.seq)?.getBoundingClientRect();
+      return rect && (direction < 0 ? rect.top < center : rect.top > center);
+    })());
+    const target = direction < 0 ? candidates.at(-1) : candidates[0];
+    if (target) jump(target.seq);
+    else notify(direction < 0 ? '前面没有你的消息了' : '后面没有你的消息了');
+  };
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || dialog || document.querySelector('[role="dialog"]')) return;
+      // Ctrl+Alt avoids browser Cmd/Ctrl+K/F and macOS text navigation shortcuts.
+      if (!event.ctrlKey || !event.altKey || event.metaKey || event.shiftKey) return;
+      if (event.code === 'KeyF') {
+        event.preventDefault();
+        setPanel('search');
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.drawer input[aria-label="搜索正文"]')?.focus());
+      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        if (panel || (event.target as HTMLElement)?.closest('input, textarea, [contenteditable="true"]')) return;
+        event.preventDefault();
+        jumpOwn(event.key === 'ArrowUp' ? -1 : 1);
+      }
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [gid, messages, panel, dialog]);
+
+  const overrides = buildModelEffortOverrides(agents, agent?.id, model, efforts, legacyEffort, read);
+  const quickModel = (a: Any) => `${shortModel(overrides.modelOverrides[a.id])} · ${shortEffort(overrides.effortOverrides[a.id])}`;
+  const quickTitle = (a: Any) => `@${a.handle} · ${overrides.modelOverrides[a.id]} · ${overrides.effortOverrides[a.id] || '自动'}（下次发送）`;
+  // 快捷 @ 悬停即显：模型全名 + 档位（下次发送用的）
+  const QuickTip = ({ a }: Any) => (
+    <span className="at-tip" role="tooltip">
+      <b>@{a.handle}</b>
+      <span>{overrides.modelOverrides[a.id] || '默认模型'}</span>
+      <span>档位 {shortEffort(overrides.effortOverrides[a.id])}</span>
+    </span>
+  );
+  const selectedMessages = messages.filter(m => selected[gid + ':' + m.seq]);
+  const longMessages = messages.filter(isLongReply);
+  const allCollapsed = longMessages.length > 0 && longMessages.every(m => collapsed[gid + ':' + m.seq]);
+  const exportChat = (selectionOnly: boolean) => {
+    const rows = selectionOnly ? selectedMessages : messages;
+    if (!rows.length) return;
+    downloadMarkdown(g.name + (selectionOnly ? '-所选楼层' : '-全部楼层'), exportMarkdown(g, rows, agents));
+  };
+
+  if (!boot || !g) {
+    return (
+      <div className="loading">
+        <span className="brand-mark">✳</span>
+        <h2>把想法，放在一起。</h2>
+        <p>{toast || '正在连接本机多 AI 协同工作台…'}</p>
+        <button type="button" className="btn btn-primary" onClick={() => safe(load)}>
+          重新连接
+        </button>
+      </div>
+    );
+  }
+
+  const allModels = agent?.models || [];
+  const filteredGroups = (boot.state.groups || []).filter((x: Any) =>
+    x.name.toLowerCase().includes(groupQuery.toLowerCase())
+  ).sort((a: Any, b: Any) => (Date.parse(groupActivity(b)) || 0) - (Date.parse(groupActivity(a)) || 0));
+
+  // 没装、没登录、没填密钥的通道在菜单里灰掉，副标题写原因；选了就弹出怎么接（演示模式不管）
+  const readyLabel = (a: Any, kind: string) => {
+    const st = channelStatus(a, boot.cliStatuses);
+    return demoMode || st.ok ? { sublabel: kind } : { sublabel: st.text, muted: true };
+  };
+  const pickChannel = (value: string) => {
+    setChannel(value);
+    const a = agents.find((x: Any) => x.id === value);
+    if (a && !demoMode && !channelStatus(a, boot.cliStatuses).ok) setSetupFor(a);
+  };
+  const noChannelReady = !demoMode && !anyChannelReady(baseAgents, boot.cliStatuses);
+  const channelOptions = [
+    ...agents
+      .filter((a: Any) => a.type !== 'custom-api')
+      .map((a: Any) => ({
+        value: a.id,
+        label: a.handle,
+        ...readyLabel(a, 'CLI'),
+        color: a.color,
+        group: '常用通道',
+      })),
+    ...agents
+      .filter((a: Any) => a.type === 'custom-api')
+      .sort((a: Any, b: Any) => Number(b.handle === 'ChatGPT-API') - Number(a.handle === 'ChatGPT-API'))
+      .map((a: Any) => ({
+        value: a.id,
+        label: a.handle,
+        ...readyLabel(a, 'API'),
+        color: a.color,
+        group: '更多 API 通道',
+      })),
+  ];
+
+  const referencedMsg = reply[gid] ? messages.find((m: Any) => m.seq === reply[gid]) : null;
+  const presets: Any[] = boot.state.promptPresets || [];
+  const runAgent = agents.find((a: Any) => a.id === Object.keys(live.activity || {})[0]);
+  const closePopovers = () => {
+    setGroupMenuOpen(false);
+    setFreeTalkOpen(false);
+    setMoreOpen(false);
+  };
+  const togglePanel = (k: string) => {
+    closePopovers();
+    setPanel(panel === k ? '' : k);
+  };
+  const quickBadge = (a: Any) => (a.baseAgentId ? String(a.shortLabel || a.handle).slice(-2) : a.handle.includes('-') ? a.handle.split('-').pop().slice(0, 3) : '');
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="app">
+        {/* 左侧栏专用于预设提示词；群管理在顶栏群名入口 */}
+        {sidebar && (
+          <aside className="sidebar">
+            <div className="sidebar-section-head">
+              <h3>预设提示词 <small>{presets.length}</small></h3>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm icon-only round"
+                aria-label="新增预设提示词"
+                title="新增预设提示词"
+                onClick={() =>
+                  safe(async () => {
+                    const v = await ask('新增预设提示词', '点击「使用」会追加到当前输入框末尾，不会自动发送；点击标题可展开/收起详情。', [
+                      { label: '标题' },
+                      { label: '提示词内容', multiline: true },
+                    ]);
+                    if (v && v[0]?.trim()) {
+                      await api('/api/prompt-presets/save', { title: v[0].trim(), content: v[1] || '' });
+                      await load();
+                    }
+                  })
+                }
+              >
+                <Icon name="plus" size={14} />
+              </button>
+            </div>
+
+            <div className="sidebar-preset-list">
+              {!presets.length && <p className="muted-note">还没有预设提示词，点右上角的加号保存常用内容。</p>}
+              {presets.map((p: Any) => (
+                <div className={'preset-card' + (expandedPresets[p.id] ? ' is-open' : '')} key={p.id}>
+                  <div className="preset-row">
+                    <button
+                      type="button"
+                      className="preset-main"
+                      aria-label={`预设「${p.title}」详情`}
+                      aria-expanded={!!expandedPresets[p.id]}
+                      aria-controls={`preset-content-${p.id}`}
+                      onClick={() => setExpandedPresets((current) => ({ ...current, [p.id]: !current[p.id] }))}
+                    >
+                      <span className="preset-title">{p.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="preset-use"
+                      aria-label={`使用预设「${p.title}」`}
+                      onClick={() => {
+                        saveDraft(draftKey(gid), draft + (draft ? '\n' : '') + p.content);
+                        input.current?.focus();
+                      }}
+                    >
+                      使用
+                    </button>
+                  </div>
+                  <div id={`preset-content-${p.id}`} className="preset-content" hidden={!expandedPresets[p.id]}>
+                    {p.content || '暂无内容'}
+                  </div>
+                  {expandedPresets[p.id] && (
+                    <div className="preset-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        aria-label={`编辑预设「${p.title}」`}
+                        onClick={() =>
+                          safe(async () => {
+                            const v = await ask('编辑预设提示词', '', [
+                              { label: '标题', value: p.title },
+                              { label: '内容', value: p.content, multiline: true },
+                            ]);
+                            if (v && v[0]?.trim()) {
+                              await api('/api/prompt-presets/save', { id: p.id, title: v[0].trim(), content: v[1] });
+                              await load();
+                            }
+                          })
+                        }
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs danger-text"
+                        aria-label={`删除预设「${p.title}」`}
+                        onClick={() =>
+                          safe(async () => {
+                            if (await ask(`删除预设「${p.title}」？`)) {
+                              await api('/api/prompt-presets/delete', { id: p.id });
+                              await load();
+                            }
+                          })
+                        }
+                      >
+                        删除
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="sidebar-bottom">
+              <button type="button" className="btn btn-secondary w-full justify-center" onClick={() => reset()}>
+                <Icon name="refresh" size={14} />
+                全员重开会话
+              </button>
+            </div>
+          </aside>
+        )}
+
+        <div className="stage">
+          {/* 顶栏：群名、模型、档位、阅读与面板入口 */}
+          <header className="top-header">
+            <div className="header-left" ref={groupMenuRef}>
+              <button
+                type="button"
+                className={`btn btn-ghost btn-sm icon-only ${sidebar ? 'active' : ''}`}
+                aria-label="切换左侧预设提示词栏"
+                title="收起/展开提示词栏"
+                onClick={() => setSidebar(!sidebar)}
+              >
+                <Icon name="sidebar" size={16} />
+              </button>
+
+              <div className="group-switcher">
+                <button
+                  type="button"
+                  ref={groupTriggerRef}
+                  className={`group-trigger ${groupMenuOpen ? 'is-open' : ''}`}
+                  title="切换或管理群聊"
+                  onClick={() => setGroupMenuOpen(!groupMenuOpen)}
+                  aria-expanded={groupMenuOpen}
+                  aria-haspopup="dialog"
+                >
+                  <span className="group-title-text">{g.name}</span>
+                  <span className="floor-count-pill">{messages.length} 楼</span>
+                  {demoMode && <em className="demo-badge">安全演示</em>}
+                  <Icon name="chevronDown" size={14} />
+                </button>
+
+                {groupMenuOpen && (
+                  <div className="ui-popover group-popover" role="dialog" aria-label="切换或管理群聊">
+                    <div className="row justify-between mb-2">
+                      <b className="text-xs">切换或管理对话</b>
+                      <button type="button" className="btn btn-primary btn-xs" disabled={creatingGroup} onClick={createNewGroup}>
+                        <Icon name="plus" size={12} />
+                        新建群聊
+                      </button>
+                    </div>
+                    <div className="search-input-box compact mb-2">
+                      <Icon name="search" size={13} />
+                      <input
+                        autoFocus
+                        aria-label="搜索群聊名称"
+                        placeholder="搜索群聊名称…"
+                        value={groupQuery}
+                        onChange={(e) => setGroupQuery(e.target.value)}
+                      />
+                    </div>
+                    <div className="group-popover-list">
+                      {filteredGroups.map((x: Any) => {
+                        const isCurrent = x.id === gid;
+                        const lastAt = groupActivity(x);
+                        return (
+                          <div key={x.id} className={`group-pop-item ${isCurrent ? 'selected' : ''}`}>
+                            <button
+                              type="button"
+                              className="group-pop-select"
+                              onClick={() => {
+                                setGid(x.id);
+                                setGroupMenuOpen(false);
+                                groupTriggerRef.current?.focus();
+                              }}
+                            >
+                              <span className="group-pop-name">{x.name}</span>
+                              <small>
+                                {x.messages?.length || 0} 楼
+                                {lastAt ? '，' + formatTime(lastAt, true) : ''}
+                              </small>
+                            </button>
+                            <div className="group-pop-actions">
+                              <button type="button" className="btn btn-ghost btn-xs" onClick={() => renameGroup(x)}>
+                                改名
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs danger-text"
+                                onClick={() => deleteGroup(x)}
+                              >
+                                删除
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="新建群聊" title="新建群聊：第一条消息会自动当群名" disabled={creatingGroup} onClick={createNewGroup}>
+                <Icon name="plus" size={16} />
+              </button>
+            </div>
+
+            <div className="model-control">
+              <SelectMenu
+                ariaLabel="模型版本"
+                title="切换模型版本"
+                searchable
+                allowCustom
+                searchPlaceholder={`搜索模型，输入新 ID 会加入目录…`}
+                value={model}
+                onChange={(nextModel) => safe(async () => {
+                  const target = agent;
+                  if (!target.models.includes(nextModel)) {
+                    const baseId = target.baseAgentId || target.id;
+                    const result = await api('/api/agents/batch-update', { updates: [{ id: baseId, models: [...target.models, nextModel], expectedModels: target.models }] });
+                    const saved = result.agents.find((item: Any) => item.id === baseId);
+                    modelsUpdated({ agentId: baseId, models: saved.models, modelEfforts: saved.modelEfforts, discovery: saved.modelDiscovery });
+                  }
+                  try { write('pick:' + target.id, nextModel); } catch { notify('模型选择暂时只在本页保留。'); }
+                  if (active.current === gid && activeChannel.current === target.id) setModel(nextModel);
+                })}
+                prefix={
+                  <span className="model-channel-tag">
+                    <span className="dot" style={{ background: whoColor(agent) }} />
+                    <span>{agent?.handle}</span>
+                  </span>
+                }
+                foldGroup="更早的型号"
+                options={(() => {
+                  const { recent, older } = splitModels(allModels, [agent?.defaultModel, model], agent?.baseAgentId || agent?.id);
+                  const item = (m: string, group?: string) => ({ value: m, label: m, group, sublabel: m === agent?.defaultModel ? '默认' : undefined });
+                  return [...recent.map((m) => item(m)), ...older.map((m) => item(m, '更早的型号'))];
+                })()}
+              />
+
+              <Segmented
+                ariaLabel="推理档位"
+                value={resolveEffort(agent, model, efforts, legacyEffort) || ''}
+                onChange={(value) => setEfforts((current: Any) => ({
+                  ...current, [effortKey(agent?.id, model)]: value,
+                }))}
+                options={['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((x) => {
+                  const supported = supportedEfforts(agent, model).includes(x);
+                  return {
+                    value: x,
+                    label: shortEffort(x),
+                    disabled: !supported,
+                    title: supported ? `推理档位：${shortEffort(x)}` : `${model} 当前通道不支持「${shortEffort(x)}」档`,
+                  };
+                })}
+              />
+            </div>
+
+            <span className="header-grow" />
+
+            <nav className="header-nav" aria-label="阅读与面板">
+              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="上一条我的消息" title="上一条我的消息（输入框外按 Ctrl+Alt+↑）" onMouseDown={event => event.preventDefault()} onClick={() => jumpOwn(-1)}>
+                <Icon name="arrowUp" size={16} />
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="下一条我的消息" title="下一条我的消息（输入框外按 Ctrl+Alt+↓）" onMouseDown={event => event.preventDefault()} onClick={() => jumpOwn(1)}>
+                <Icon name="arrowDown" size={16} />
+              </button>
+              <button type="button" aria-label="搜索" title="搜索本群（Ctrl+Alt+F）" aria-pressed={panel === 'search'} className={`btn btn-ghost btn-sm icon-only ${panel === 'search' ? 'active' : ''}`} onClick={() => togglePanel('search')}>
+                <Icon name="search" size={16} />
+              </button>
+              <span className="nav-sep" />
+              <button type="button" aria-label="上下文" aria-pressed={panel === 'context'} className={`btn btn-ghost btn-sm nav-pill ${panel === 'context' ? 'active' : ''}`} onClick={() => togglePanel('context')}>
+                <Icon name="layers" size={15} />
+                <span>上下文</span>
+              </button>
+              <span className="nav-sep" />
+              <button type="button" className={`btn btn-ghost btn-sm icon-only ${game.win ? 'active' : ''}`} aria-label="游戏小窗" onClick={game.open} aria-pressed={!!game.win} title="游戏小窗：需要主标签保持打开，不保证覆盖独占全屏游戏">
+                <Icon name="pip" size={16} />
+              </button>
+              <button type="button" aria-label="设置" title="设置" aria-pressed={panel === 'settings'} className={`btn btn-ghost btn-sm icon-only ${panel === 'settings' ? 'active' : ''}`} onClick={() => togglePanel('settings')}>
+                <Icon name="sliders" size={16} />
+              </button>
+              <SelectMenu
+                ariaLabel="主题模式"
+                title="主题：跟随系统、日间或夜间"
+                className="icon-select"
+                value={themeMode}
+                onChange={(value) => setThemeMode(value as 'system' | 'light' | 'dark')}
+                align="right"
+                prefix={<Icon name={resolvedTheme === 'dark' ? 'moon' : 'sun'} size={16} />}
+                options={[
+                  { value: 'system', label: '跟随系统', sublabel: `当前${resolvedTheme === 'dark' ? '夜间' : '日间'}` },
+                  { value: 'light', label: '日间' },
+                  { value: 'dark', label: '夜间' },
+                ]}
+              />
+              <div className="more-menu" ref={moreRef}>
+                <button
+                  type="button"
+                  ref={moreTriggerRef}
+                  className={`btn btn-ghost btn-sm icon-only ${moreOpen ? 'active' : ''}`}
+                  aria-label="更多"
+                  title="更多：折叠长回复、导出、选择楼层、批量隐身"
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen(!moreOpen)}
+                >
+                  <Icon name="more" size={16} />
+                </button>
+                {moreOpen && (
+                  <div className="ui-popover more-popover" role="menu" aria-label="消息阅读与导出">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ui-select-option"
+                      disabled={!longMessages.length}
+                      onClick={() => {
+                        setCollapsed(current => ({ ...current, ...Object.fromEntries(longMessages.map(m => [gid + ':' + m.seq, !allCollapsed])) }));
+                        setMoreOpen(false);
+                      }}
+                    >
+                      {allCollapsed ? '展开全部长回复' : '折叠全部长回复'}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ui-select-option"
+                      disabled={!messages.length}
+                      onClick={() => {
+                        exportChat(false);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      导出本群 MD
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ui-select-option"
+                      onClick={() => {
+                        setSelecting(!selecting);
+                        setMoreOpen(false);
+                      }}
+                    >
+                      {selecting ? '结束选择楼层' : '选择楼层导出'}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="ui-select-option"
+                      disabled={!messages.length}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        hideRange();
+                      }}
+                    >
+                      一段楼层对 AI 隐身…
+                    </button>
+                  </div>
+                )}
+              </div>
+            </nav>
+          </header>
+
+          <div className="workspace">
+            {/* 中间主对话区 */}
+            <main className="chat-main">
+              {selecting && (
+                <div className="select-bar" role="toolbar" aria-label="选择楼层导出">
+                  <b>已选 {selectedMessages.length} 楼</b>
+                  <button type="button" className="btn btn-primary btn-xs" disabled={!selectedMessages.length} onClick={() => exportChat(true)}>导出所选</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelected(current => ({ ...current, ...Object.fromEntries(messages.map(m => [gid + ':' + m.seq, false])) }))}>清空</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelecting(false)}>结束</button>
+                </div>
+              )}
+              <div
+                className="scroll"
+                ref={scroll}
+                onScroll={() => {
+                  const s = scroll.current!;
+                  near.current = s.scrollHeight - s.scrollTop - s.clientHeight < 100;
+                  if (near.current) setNewBelow(false);
+                }}
+              >
+                <div className="thread">
+                  {!messages.length && noChannelReady && (
+                    <div className="setup-wrap">
+                      <h1>先接上一个 AI</h1>
+                      <p>群聊直接用你电脑上已经登录的 AI 工具。下面接好任意一个，就能在输入框里 @ 它。</p>
+                      <SetupGuide agents={baseAgents} cli={boot.cliStatuses} recheck={recheck} onOpenSettings={() => { closePopovers(); setPanel('settings'); }} />
+                    </div>
+                  )}
+                  {!messages.length && !noChannelReady && (
+                    <div className="empty-state">
+                      <span className="brand-mark">✳</span>
+                      <h1>从一个想法开始</h1>
+                      <p>
+                        在输入框左下角选默认回答的 AI，或点右下角的头像 <code>@</code> 几位，让他们按顺序接力。
+                        <br />
+                        每位 AI 有自己的会话，只补读还没读过的楼层。
+                      </p>
+                    </div>
+                  )}
+
+                  {messages.map((m: Any) => (
+                    <Message
+                      key={gid + ':' + (m.id || m.seq)}
+                      m={m}
+                      collapsed={!!collapsed[gid + ':' + m.seq]}
+                      onCollapse={() => setCollapsed(current => ({ ...current, [gid + ':' + m.seq]: !current[gid + ':' + m.seq] }))}
+                      selecting={selecting}
+                      selected={!!selected[gid + ':' + m.seq]}
+                      onSelect={() => setSelected(current => ({ ...current, [gid + ':' + m.seq]: !current[gid + ':' + m.seq] }))}
+                      agents={agents}
+                      cursors={agents.filter((a: Any) => g.agentStates?.[a.id]?.lastReadSeq === m.seq)}
+                      total={cumulativeCost(g, m)}
+                      onReply={() => {
+                        setReply({ ...reply, [gid]: m.seq });
+                        input.current?.focus();
+                      }}
+                      onJump={jump}
+                      onHide={() => safe(() => action('/api/messages/toggle-ignore', { groupId: gid, seq: m.seq }))}
+                      onReset={() => reset(m.agentId)}
+                      onUndo={() => undoNotion(m.id)}
+                    />
+                  ))}
+
+                  {/* Notion 写入审批卡 */}
+                  {(live.approvals || live.notionApprovals || []).map((a: Any) => (
+                    <div className={'approval-card ' + (a.danger ? 'is-danger' : '')} key={a.id}>
+                      <div className="row justify-between wrap gap-2">
+                        <div className="row gap-2">
+                          <span className={`status-pill ${a.danger ? 'danger' : 'warn'}`}>
+                            {a.danger ? '整页覆盖审批' : 'Notion 写入审批'}
+                          </span>
+                          <b>
+                            {a.agentHandle} 请求 {a.label}
+                          </b>
+                        </div>
+                        {a.url && (
+                          <a href={a.url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs">
+                            <span>打开目标页面</span>
+                            <Icon name="external" size={12} />
+                          </a>
+                        )}
+                      </div>
+                      <p className="muted-note">
+                        {a.title} · {a.undoNote}
+                        {a.danger ? '（注意：整页正文将被覆盖）' : ''}
+                      </p>
+                      <pre className="approval-preview">
+                        {a.edits
+                          ? a.edits
+                              .map((e: Any) => '删除：' + e.old_str + '\n替换为：' + (e.new_str || '（删除）'))
+                              .join('\n\n')
+                          : a.preview || a.markdown}
+                      </pre>
+                      <div className="row justify-between items-center pt-1">
+                        <small>一直等你确认，不会自动超时拒绝</small>
+                        <div className="row gap-2">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => safe(() => action('/api/notion/approval', { id: a.id, approve: false }))}
+                          >
+                            拒绝
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn ${a.danger ? 'btn-danger' : 'btn-primary'} btn-sm`}
+                            onClick={() => safe(() => action('/api/notion/approval', { id: a.id, approve: true }))}
+                          >
+                            允许写入
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  <LivePublicProgress live={live} />
+                  {live.running && <Runtime live={live} agents={agents} />}
+                </div>
+              </div>
+
+              {/* 底部输入区 */}
+              <div className="composer-wrap">
+                {newBelow && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm latest-pill"
+                    onClick={() => {
+                      scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: 'smooth' });
+                      near.current = true;
+                      setNewBelow(false);
+                    }}
+                  >
+                    <span>有新消息，回到最新</span>
+                    <Icon name="arrowDown" size={13} />
+                  </button>
+                )}
+
+                {live.storageError && <div className="offline-banner" role="alert">{live.storageError}</div>}
+                {offline && (
+                  <div className="offline-banner">
+                    <span>服务已断开，正在自动重连… 未自动叫停任何后台任务。</span>
+                  </div>
+                )}
+
+                {live.running && (
+                  <div className="runbar" style={{ '--who': runAgent ? whoColor(runAgent) : 'var(--accent)' } as React.CSSProperties}>
+                    <b>
+                      {runAgent && live.mode !== 'free' && !(live.relayTotal > 1) ? runAgent.handle + ' ' : ''}
+                      {live.mode === 'free'
+                        ? `自由讨论，第 ${live.round || 1} 轮`
+                        : live.relayTotal > 1
+                          ? `顺序接力 ${(live.relayDone || 0) + 1}/${live.relayTotal}`
+                          : '正在回复'}
+                    </b>
+                    {live.stopping && <span className="runbar-note">本轮结束后停止</span>}
+                    {(live.mode === 'free' || live.relayTotal > 1) && (
+                      <button
+                        type="button"
+                        className="runbar-btn"
+                        onClick={() => safe(() => action('/api/groups/stop', { groupId: gid }))}
+                      >
+                        {live.mode === 'free' ? '这轮说完就停' : '停止接力'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="runbar-btn stop"
+                      onClick={() => safe(() => action('/api/groups/stop', { groupId: gid, immediate: true }))}
+                    >
+                      立即叫停
+                    </button>
+                  </div>
+                )}
+
+                {/* 输入框主体卡片 */}
+                <div className={'composer' + (dragging ? ' is-dragging' : '')}
+                  onDragOver={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = sending ? 'none' : 'copy'; setDragging(!sending); } }}
+                  onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }}
+                  onDrop={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(false); attachmentPicker.current?.addFiles(Array.from(event.dataTransfer.files)); } }}>
+                  <InputHeightGrip storageKey="composer" />
+                  {dragging && <div className="drop-hint">松开以添加 Markdown 附件（最多 5 个）</div>}
+                  {reply[gid] && (
+                    <div className="reference-bar">
+                      <div className="reference-info">
+                        <span className="floor-badge">回复 #{reply[gid]}</span>
+                        <span className="reference-snippet">
+                          {referencedMsg?.content?.slice(0, 90) || `引用第 #${reply[gid]} 楼内容`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs icon-only"
+                        aria-label="取消引用"
+                        title="取消引用"
+                        onClick={() => setReply({ ...reply, [gid]: undefined })}
+                      >
+                        <Icon name="close" size={13} />
+                      </button>
+                    </div>
+                  )}
+
+                  <MentionInput
+                    key={gid}
+                    ariaLabel="聊天草稿"
+                    ref={input}
+                    value={draft}
+                    onChange={(value) => saveDraft(draftKey(gid), value)}
+                    agents={agents}
+                    onSend={send}
+                    placeholder={
+                      live.running
+                        ? '讨论进行中，可以插话，或 @ 指定下一位…'
+                        : '写下你的想法，@ 多位 AI 按顺序接力…'
+                    }
+                  />
+                  {attachmentError && <p className="muted-note" role="alert">{attachmentError}</p>}
+                  <ChatAttachmentPicker ref={attachmentPicker} hideButton contextKey={gid} attachments={attachments} onChange={saveAttachments} notify={notify} disabled={sending} />
+
+                  {/* 输入框底栏：通道、自由讨论、附件｜快捷 @、发送 */}
+                  <div className="composer-footer">
+                    <SelectMenu
+                      ariaLabel="选择公司通道"
+                      title="没 @ 时由它回答（按群记住）"
+                      className="channel-select"
+                      direction="up"
+                      value={channel}
+                      onChange={pickChannel}
+                      options={channelOptions}
+                    />
+
+                    {/* 自由讨论开关 + 就地弹出规则卡片 */}
+                    <div className="freetalk-control" ref={freeTalkRef}>
+                      <Switch
+                        ariaLabel="自由讨论"
+                        checked={g.freeTalk?.enabled || false}
+                        onChange={(checked) =>
+                          safe(() => action('/api/groups/freetalk', { groupId: gid, enabled: checked }))
+                        }
+                        label="自由讨论"
+                      />
+                      <button
+                        type="button"
+                        ref={freeTalkTriggerRef}
+                        aria-label="自由讨论设置"
+                        aria-expanded={freeTalkOpen}
+                        aria-haspopup="dialog"
+                        title={`自由讨论设置：${(g.freeTalk?.participants || []).length || 4} 人，API 预算 $${g.freeTalk?.costCap ?? 1}`}
+                        className={`btn btn-ghost btn-xs icon-only freetalk-gear ${freeTalkOpen ? 'active' : ''}`}
+                        onClick={() => setFreeTalkOpen(!freeTalkOpen)}
+                      >
+                        <Icon name="sliders" size={14} />
+                      </button>
+
+                      {freeTalkOpen && (
+                        <div className="ui-popover freetalk-popover" role="dialog" aria-label="自由讨论规则设置">
+                          <div className="row justify-between mb-1">
+                            <b>自由讨论规则</b>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs icon-only"
+                              autoFocus
+                              aria-label="关闭自由讨论设置"
+                              onClick={() => {
+                                setFreeTalkOpen(false);
+                                freeTalkTriggerRef.current?.focus();
+                              }}
+                            >
+                              <Icon name="close" size={13} />
+                            </button>
+                          </div>
+                          <p className="muted-note mb-2">
+                            打开开关后发消息开始。全员跳过、说满次数或达到预算后，完成当前轮再停止。
+                          </p>
+                          <div className="freetalk-agent-list">
+                            {agents.map((a: Any) => {
+                              const checked = (g.freeTalk?.participants || []).includes(a.id);
+                              return (
+                                <div key={a.id} className="freetalk-agent-row">
+                                  <Switch
+                                    ariaLabel={`允许 ${a.handle} 自由讨论`}
+                                    checked={checked}
+                                    onChange={(next) =>
+                                      safe(() =>
+                                        action('/api/groups/freetalk', {
+                                          groupId: gid,
+                                          participants: next
+                                            ? [...(g.freeTalk?.participants || []), a.id]
+                                            : (g.freeTalk?.participants || []).filter((x: string) => x !== a.id),
+                                        })
+                                      )
+                                    }
+                                    label={
+                                      <span className="row gap-1.5">
+                                        <span className="dot" style={{ background: whoColor(a) }} />
+                                        <span>{a.handle}</span>
+                                      </span>
+                                    }
+                                  />
+                                  <label className="freetalk-limit-input">
+                                    <small>上限</small>
+                                    <input
+                                      type="number"
+                                      aria-label={`${a.handle} 发言上限`}
+                                      min="1"
+                                      max="100"
+                                      defaultValue={g.freeTalk?.maxPerAgent?.[a.id] || 5}
+                                      onBlur={(e) =>
+                                        safe(() =>
+                                          action('/api/groups/freetalk', {
+                                            groupId: gid,
+                                            maxPerAgent: {
+                                              ...g.freeTalk?.maxPerAgent,
+                                              [a.id]: Number(e.target.value),
+                                            },
+                                          })
+                                        )
+                                      }
+                                    />
+                                    <small>次</small>
+                                  </label>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="freetalk-budget-row">
+                            <span>API 预算上限（美元，订阅不计入）</span>
+                            <input
+                              type="number"
+                              aria-label="自由讨论 API 预算上限（美元）"
+                              min="0"
+                              step="0.1"
+                              defaultValue={g.freeTalk?.costCap ?? 1}
+                              onBlur={(e) =>
+                                safe(() =>
+                                  action('/api/groups/freetalk', {
+                                    groupId: gid,
+                                    costCap: Number(e.target.value),
+                                  })
+                                )
+                              }
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm icon-only"
+                      aria-label="添加 Markdown 文件"
+                      title="添加 Markdown 文件：最多 5 个，单个 1 MiB，也可以直接拖进来"
+                      disabled={sending}
+                      onClick={() => attachmentPicker.current?.open()}
+                    >
+                      <Icon name="clip" size={16} />
+                    </button>
+
+                    <span className="footer-grow" />
+
+                    {/* 快捷 @：头像按钮，悬停看模型和档位 */}
+                    <div className="quick-mentions" aria-label="快捷 @">
+                      {agents
+                        .filter((a: Any) => !a.baseAgentId && ['ChatGPT', 'Claude', 'Gemini'].includes(a.handle))
+                        .map((a: Any) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            className="at-btn"
+                            style={{ '--who': whoColor(a) } as React.CSSProperties}
+                            aria-label={quickTitle(a)}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => input.current?.insertMention(a)}
+                          >
+                            <Avatar handle={a.handle} />
+                            {quickBadge(a) && <span className="at-badge">{quickBadge(a)}</span>}
+                            <QuickTip a={a} />
+                          </button>
+                        ))}
+                      {agents.filter((a: Any) => a.baseAgentId).map((a: Any) => (
+                        <span className="instance-pill" key={a.id}>
+                          <button
+                            type="button"
+                            className="at-btn"
+                            style={{ '--who': whoColor(a) } as React.CSSProperties}
+                            aria-label={quickTitle(a)}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => input.current?.insertMention(a)}
+                          >
+                            <Avatar handle={a.handle} />
+                            <span className="at-badge">{quickBadge(a)}</span>
+                            <QuickTip a={a} />
+                          </button>
+                          <button type="button" className="instance-more" aria-label={`管理 ${a.handle}`} title={`管理 ${a.handle}：改名或移出本群`} onClick={() => manageInstance(a)}>
+                            <Icon name="more" size={12} />
+                          </button>
+                        </span>
+                      ))}
+                      <SelectMenu
+                        ariaLabel="加一个 AI"
+                        title="加一个 AI：在本群开一个独立的新会话"
+                        className="add-ai"
+                        value=""
+                        placeholder={creatingInstance ? '…' : '＋'}
+                        direction="up"
+                        align="right"
+                        onChange={createInstance}
+                        options={baseAgents.filter((a: Any) => ['ChatGPT', 'Claude', 'Gemini'].includes(a.handle)).map((a: Any) => ({ value: a.id, label: a.handle, sublabel: '本群独立新会话' }))}
+                      />
+                    </div>
+
+                    {demoMode && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs demo-tick"
+                        title="模拟新增回复（不调用 AI）"
+                        onClick={() => safe(() => action('/demo/tick', { groupId: gid }))}
+                      >
+                        模拟回复
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="send-btn"
+                      aria-label={sending ? '发送中' : '发送'}
+                      title="发送（Enter）；Shift+Enter 换行"
+                      disabled={sending || offline || !!live.storageError || (!draft.trim() && !attachments.length)}
+                      onClick={send}
+                    >
+                      <Icon name="send" size={17} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </main>
+
+            {/* 右侧按需滑出抽屉（搜索、上下文） */}
+            {panel && panel !== 'settings' && (
+              <motion.aside
+                key="drawer"
+                className="drawer"
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.16 }}
+              >
+                <div className="drawer-head">
+                  <h2>
+                    {
+                      {
+                        search: '群内搜索',
+                        context: '上下文与会话',
+                      }[panel]
+                    }
+                  </h2>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm icon-only"
+                    aria-label="关闭面板"
+                    onClick={() => setPanel('')}
+                  >
+                    <Icon name="close" size={16} />
+                  </button>
+                </div>
+
+                <div className="drawer-body">
+                  {panel === 'search' && (
+                    <SearchDrawer
+                      messages={messages}
+                      agents={agents}
+                      query={query}
+                      setQuery={setQuery}
+                      filter={filter}
+                      setFilter={setFilter}
+                      jump={jump}
+                    />
+                  )}
+                  {panel === 'context' && (
+                    <ContextDrawer cur={cur} g={g} agents={agents} messages={messages} reset={reset} boot={boot} />
+                  )}
+                </div>
+              </motion.aside>
+            )}
+          </div>
+        </div>
+
+        {setupFor && (
+          <SetupDialog
+            agent={setupFor}
+            agents={baseAgents}
+            cli={boot.cliStatuses}
+            recheck={recheck}
+            onOpenSettings={() => { closePopovers(); setPanel('settings'); }}
+            onClose={() => setSetupFor(null)}
+          />
+        )}
+
+        {panel === 'settings' && (
+          <SettingsDialog
+            onModelsUpdated={modelsUpdated}
+            boot={boot}
+            load={load}
+            notify={notify}
+            ask={ask}
+            onClose={() => setPanel('')}
+          />
+        )}
+
+        {toast && (
+          <div
+            role="status"
+            className="toast"
+            onClick={() => {
+              if (toastGroup) {
+                setGid(toastGroup);
+                setToastGroup('');
+              }
+              setToast('');
+            }}
+          >
+            <span>{toast}</span>
+            {toastGroup && <b>点击跳转</b>}
+          </div>
+        )}
+
+        {game.win && <GameWindow key={gid} win={game.win} group={g} messages={messages} agents={agents} defaultChannel={agent?.handle} quickModel={quickModel} quickTitle={quickTitle}
+          draft={draft} saveDraft={(value: string) => saveDraft(draftKey(gid), value)}
+          attachments={attachments} saveAttachments={saveAttachments} notify={notify} manageInstance={manageInstance} createInstance={createInstance} creatingInstance={creatingInstance}
+          send={send} sending={sending} offline={offline} live={live}
+          back={game.back} stop={() => safe(() => action('/api/groups/stop', { groupId: gid, immediate: true }))} toast={toast} replySeq={reply[gid]}
+          cancelReply={() => setReply((r: Any) => ({ ...r, [gid]: undefined }))}
+          onToast={() => {
+            if (toastGroup) { setGid(toastGroup); setToastGroup(''); }
+            setToast('');
+          }} />}
+        {dialog && <Dialog key={dialog.key} spec={dialog} close={closeAsk} />}
+      </div>
+    </MotionConfig>
+  );
+}
+
+function Avatar({ handle }: { handle?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !handle) return <span className="avatar avatar-letter">{(handle || '?').slice(0, 1)}</span>;
+  return <img className="avatar" src={avatarUrl(handle)} alt="" onError={() => setFailed(true)} />;
+}
+
+function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, onUndo, collapsed, onCollapse, selecting, selected, onSelect }: Any) {
+  const [copied, setCopied] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const a = agents.find((x: Any) => x.id === m.agentId);
+  const u = m.meta?.usage || {};
+  const meta = m.meta || {};
+  const sub = m.isSubscription ?? a?.isSubscription;
+  const toolCalls: Any[] = meta.usage?.privateToolCalls || [];
+  const isUser = m.role === 'user';
+  const long = isLongReply(m);
+  const hasLinks = Boolean(meta.notionWrites?.length);
+
+  const cacheRate = u.cacheKnown !== false && u.inputTokens > 0 ? ((u.cachedTokens || 0) / u.inputTokens) * 100 : null;
+  const delta = Number.isFinite(u.contextDeltaTokens)
+    ? (u.contextDeltaTokens >= 0 ? '+' : '') + u.contextDeltaTokens.toLocaleString()
+    : '未知';
+  const metaBits = [
+    meta.model || meta.effort ? [shortModel(meta.model || ''), meta.effort ? shortEffort(meta.effort) : ''].filter(Boolean).join(' ') : '',
+    Number.isFinite(meta.durationMs) ? `${Math.round(meta.durationMs / 1000)} 秒` : '',
+    formatTime(m.createdAt),
+  ].filter(Boolean);
+
+  return (
+    <article
+      id={'floor-' + m.seq}
+      tabIndex={-1}
+      className={'message ' + m.role + (m.ignored ? ' ignored' : '') + (selecting && selected ? ' export-selected' : '')}
+      style={{ '--who': isUser ? 'var(--c-me)' : whoColor(a) } as React.CSSProperties}
+    >
+      {/* 骑在卡片上沿的名牌、信息签和悬停工具 */}
+      <div className="msg-top">
+        <div className="who-tag">
+          {a && <Avatar handle={a.handle} />}
+          <b className="sender-name">{isUser ? '我' : m.senderHandle || a?.handle || '系统'}</b>
+          <span className="floor-num">#{m.seq}</span>
+        </div>
+        {metaBits.length > 0 && (
+          <div className="msg-meta" title={[meta.model, meta.effort, formatTime(m.createdAt, true)].filter(Boolean).join('，')}>
+            {metaBits.map((bit, i) => (
+              <span key={i}>{bit}</span>
+            ))}
+          </div>
+        )}
+        {m.replyToSeq && (
+          <button type="button" className="reply-ref-pill" title={`跳到第 ${m.replyToSeq} 楼`} onClick={() => onJump(m.replyToSeq)}>
+            回复 #{m.replyToSeq}
+          </button>
+        )}
+        {m.ignored && <span className="status-pill warn">对 AI 隐身</span>}
+        {selecting && (
+          <button type="button" className={'select-pill' + (selected ? ' on' : '')} aria-label={`选择第 ${m.seq} 楼`} aria-pressed={selected} onClick={onSelect}>
+            {selected ? '已选' : '选择'}
+          </button>
+        )}
+        <div className="msg-tools">
+          <button type="button" className="msg-tool" aria-label="回复这一楼" title="回复这一楼" onClick={onReply}>
+            <Icon name="reply" size={15} />
+          </button>
+          <button
+            type="button"
+            className="msg-tool"
+            aria-label={copied ? '已复制' : '复制'}
+            title={copied ? '已复制' : '复制'}
+            onClick={() => {
+              navigator.clipboard
+                .writeText(m.content)
+                .then(() => {
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                })
+                .catch(() => {});
+            }}
+          >
+            <Icon name={copied ? 'check' : 'copy'} size={15} />
+          </button>
+          <button type="button" className="msg-tool" aria-label={m.ignored ? '恢复可见' : '对 AI 隐身'} title={m.ignored ? '恢复可见' : '对 AI 隐身'} onClick={onHide}>
+            <Icon name={m.ignored ? 'eye' : 'eyeOff'} size={15} />
+          </button>
+          {m.agentId && (
+            <button type="button" className="msg-tool" aria-label="重开会话" title="重开这位 AI 的会话" onClick={onReset}>
+              <Icon name="refresh" size={15} />
+            </button>
+          )}
+          {long && (
+            <button type="button" className="msg-tool" aria-label={collapsed ? '展开完整回复' : '收起长回复'} title={collapsed ? '展开完整回复' : '收起长回复'} aria-expanded={!collapsed} aria-controls={'body-' + m.seq} onClick={onCollapse}>
+              <Icon name={collapsed ? 'chevronDown' : 'chevronUp'} size={15} />
+            </button>
+          )}
+          {toolCalls.length > 0 && (
+            <button
+              type="button"
+              className={'msg-tool' + (toolsOpen ? ' active' : '')}
+              aria-label={`工具明细（${toolCalls.length}）`}
+              title={`工具明细（${toolCalls.length}）`}
+              aria-expanded={toolsOpen}
+              onClick={() => setToolsOpen(!toolsOpen)}
+            >
+              <Icon name="tool" size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <PublicProgress entries={meta.publicProgress} />
+      {collapsed && long && (
+        <>
+          <p className="collapsed-preview">{String(m.content || '').slice(0, 180)}…</p>
+          <button type="button" className="btn btn-secondary btn-xs collapse-toggle" aria-expanded={false} aria-controls={'body-' + m.seq} onClick={onCollapse}>
+            展开完整回复
+          </button>
+        </>
+      )}
+      <div id={'body-' + m.seq} className="message-body" hidden={collapsed && long}>
+        <Markdown text={m.content} preserveBreaks={isUser} writtenFiles={m.role === 'assistant' ? m.meta?.modifiedFiles : []} />
+        <AttachmentCards attachments={m.attachments || []} />
+      </div>
+
+      {/* Notion 记录 */}
+      {!!hasLinks && (
+        <div className="message-links">
+          {meta.notionWrites?.map((w: Any, i: number) => (
+            <a
+              key={i}
+              href={w.url}
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-secondary btn-xs"
+            >
+              <span>Notion《{w.title || '页面'}》</span>
+              <Icon name="external" size={11} />
+            </a>
+          ))}
+
+          {meta.notionWrites?.some((w: Any) => !w.undone && w.undoable) && (
+            <button type="button" className="btn btn-danger btn-xs" onClick={onUndo}>
+              <Icon name="undo" size={12} />
+              <span>撤回 Notion 写入</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 统计：一行摘要，点开看全六项（仅属于该 AI） */}
+      {m.agentId && (
+        <button type="button" className="stat-line" aria-expanded={statsOpen} title={statsOpen ? '收起' : '点开看全部六项'} onClick={() => setStatsOpen(!statsOpen)}>
+          <span>这轮新占 {delta}</span>
+          <span>花费 {typeof meta.costUsd === 'number' ? '$' + meta.costUsd.toFixed(2) : '未知'}</span>
+          <span>缓存 {cacheRate === null ? '未知' : Math.round(cacheRate) + '%'}</span>
+          <Icon name={statsOpen ? 'chevronUp' : 'chevronDown'} size={13} />
+        </button>
+      )}
+      {m.agentId && statsOpen && (
+        <dl className="stat-full">
+          <div title="这次输入里有多少是缓存里现成的，越高越省"><dt>缓存命中</dt><dd>{cacheRate === null ? '未知' : cacheRate.toFixed(1) + '%'}</dd></div>
+          <div title="这一轮让它的会话多占了多少 token"><dt>这轮新占</dt><dd>{delta}</dd></div>
+          <div title="回完这条后，它的会话一共占了多少 token"><dt>会话已用</dt><dd>{u.contextTokens !== undefined && u.contextTokens !== null ? u.contextTokens.toLocaleString() : '未知'}</dd></div>
+          <div title={sub ? '按 API 价格折算，不是实际扣款' : 'API 计费估算'}><dt>这轮花费</dt><dd>{money(meta.costUsd)}</dd></div>
+          <div title="它在本群到这条为止一共花了多少"><dt>{sub ? '累计折算花费' : '累计 API 花费'}</dt><dd>{money(total)}</dd></div>
+          <div title="回这条之前补读了哪些它没看过的楼层"><dt>补读楼层</dt><dd>{meta.unreadCount ? `#${meta.unreadFrom}–#${meta.unreadTo}` : '无'}</dd></div>
+        </dl>
+      )}
+
+      {toolCalls.length > 0 && toolsOpen && (
+        <div className="tool-detail-box">
+          <small className="tool-detail-head">个人工具记录，只保存在该 AI 个人会话，不占群聊公共上下文</small>
+          {toolCalls.map((t: Any, i: number) => (
+            <div className="tool-detail-row" key={i}>
+              <code>{t.type}</code>
+              <span>{t.summary}</span>
+              <small>约 {t.tokens} tok</small>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* AI 已读游标：贴在卡片下沿 */}
+      {cursors.length > 0 && (
+        <div className="read-cursors">
+          {cursors.map((c: Any) => (
+            <span className="cursor" key={c.id} style={{ background: whoColor(c) }} title={`${c.handle} 已读到 #${m.seq}`}>
+              {c.shortLabel || c.handle}
+            </span>
+          ))}
+          <span className="cursor-note">读到这里</span>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function Runtime({ live, agents }: Any) {
+  const [now, tick] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const activities = Object.entries(live.activity || {});
+  const skipped: string[] = live.skippedRound || [];
+  const spoken = Object.entries(live.spoken || live.turns || live.counts || {});
+  const clock = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+
+  return (
+    <div className="runtime-card">
+      {activities.map(([id, v]: [string, Any]) => {
+        const ag = agents.find((a: Any) => a.id === id);
+        return (
+          <div className="runtime-row" key={id} style={{ '--who': whoColor(ag) } as React.CSSProperties}>
+            <span className="typing"><i /><i /><i /></span>
+            <b>{ag?.handle || id}</b>
+            <span>
+              {activityLabel(v)}
+            </span>
+            {v.startedAt && (
+              <span className="runtime-timer">已用 {clock(now - v.startedAt)}</span>
+            )}
+          </div>
+        );
+      })}
+      {!activities.length && (
+        <div className="runtime-row">
+          <span className="typing"><i /><i /><i /></span>
+          <span>正在准备回复…</span>
+        </div>
+      )}
+      {(skipped.length > 0 || spoken.length > 0 || live.apiCostUsd !== undefined) && (
+        <div className="runtime-meta">
+          {skipped.map((id: string) => (
+            <span key={id} className="status-pill neutral">
+              {agents.find((a: Any) => a.id === id)?.handle} 本轮跳过
+            </span>
+          ))}
+          {spoken.map(([id, n]: [string, Any]) => (
+            <span key={id} className="status-pill neutral">
+              {agents.find((a: Any) => a.id === id)?.handle} 已发言 {n} 次
+            </span>
+          ))}
+          {live.apiCostUsd !== undefined && (
+            <span className="status-pill warn">本轮 API 花费 {money(live.apiCostUsd)}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

@@ -1,0 +1,5 @@
+node_modules/
+.DS_Store
+# 聊天记录、会话 ID、Notion 密钥都在这里，不进库
+data/
+样图/

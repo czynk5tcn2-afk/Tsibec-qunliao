@@ -1,6 +1,7 @@
 import { recoverApiTurn } from './api-turn-recovery.mjs';
 import { parseAgyModels } from './agy-models.mjs';
 import { watchAgyLog } from './agy-log-watch.mjs';
+import { recoverTruncatedReply } from './agy-transcript.mjs';
 import { readBoundedJson, batchAgentSettings, createStaleCache } from './request-utils.mjs';
 import { validLocalRequest, publicPayload, liveGroupPayload, suppliedSecret } from './http-boundary.mjs';
 import { beginConnectorDiagnostics } from './claude-connector-diagnostics.mjs';
@@ -61,6 +62,7 @@ const runtimeEpoch = crypto.randomUUID();
 let stateRevision = 0;
 const AGY_MODELS_CACHE = path.join(DATA_DIR, 'agy_models_cache.json');
 const AGY_LOG_DIR = path.join(HOME, '.gemini/antigravity-cli/log');
+const AGY_CONVERSATIONS_DIR = path.join(HOME, '.gemini/antigravity-cli/conversations');
 
 fs.mkdirSync(GROUPS_DIR, { recursive: true });
 
@@ -1154,11 +1156,18 @@ async function invokeGeminiCli({ group, agent, agentState, model, effort, prompt
     if (code !== 0) {
       throw Object.assign(new Error(`Antigravity (agy) CLI 调用失败 (code ${code}): ${(stderr || stdout).slice(-350)}`), { stdout, sessionId: detectedConvId });
     }
+    // 正文里出现字面 <thought> 时 agy 会吞掉后半段，从它的会话库捞回完整回答
+    const recovered = await recoverTruncatedReply({ conversationsDir: AGY_CONVERSATIONS_DIR, conversationId: detectedConvId, reply });
+    if (recovered) {
+      console.warn(`[agy] 回复被截断（${reply.length} 字），已从会话库捞回 ${recovered.length} 字`);
+      reply = recovered;
+    }
 
     const finalReply = reply || '(已完成操作)';
     const replyTokens = estimateTokens(finalReply);
-    const inputTokens = exactUsage?.input_tokens ?? null;
+    // agy 的 input_tokens 不含缓存命中部分（和 Claude 一样分开报），总输入要加回去，否则缓存率会超过 100%
     const cachedTokens = exactUsage ? (exactUsage.cache_read_tokens || 0) : 0;
+    const inputTokens = exactUsage?.input_tokens == null ? null : exactUsage.input_tokens + cachedTokens;
     const thinkingTokens = exactUsage ? (exactUsage.thinking_tokens || 0) : 0;
     if (thinkingTokens > 0) {
       privateToolCalls.push({

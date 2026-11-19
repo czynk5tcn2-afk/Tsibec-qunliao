@@ -23,8 +23,9 @@ export function atomicWrite(file, text) {
     fd = undefined;
     fs.renameSync(temp, file);
     // The file itself is durable even on filesystems without directory fsync.
+    // Windows 不能对文件夹 fsync（报 EPERM，服务会起不来），那边跳过这一步。
     let directory;
-    try { directory = fs.openSync(path.dirname(file), 'r'); fs.fsyncSync(directory); }
+    if (process.platform !== 'win32') try { directory = fs.openSync(path.dirname(file), 'r'); fs.fsyncSync(directory); }
     catch (error) { if (!['EINVAL', 'ENOTSUP', 'EBADF'].includes(error.code)) throw error; }
     finally { if (directory !== undefined) fs.closeSync(directory); }
   } finally {

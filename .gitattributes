@@ -1,0 +1,4 @@
+# 统一 LF：测试会按源码原文（含 \n）匹配函数，Windows 上签出成 CRLF 就对不上
+* text=auto eol=lf
+# Windows 批处理必须是 CRLF，不然 cmd 会读错
+*.bat text eol=crlf

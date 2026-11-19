@@ -1,7 +1,7 @@
 import { parseAgyModels } from './agy-models.mjs';
 import { listCodexModels } from './codex-models.mjs';
 import fs from 'node:fs/promises';
-import { execFile } from 'node:child_process';
+import { execFileCli as execFile } from './platform.mjs';
 
 // Discovery never changes settings; cache/reference limitations are reported explicitly.
 export async function refreshAgentModels({ agent, baseUrl, apiKey, codexCachePath, codexPath, cli, agyPath, childEnv }) {

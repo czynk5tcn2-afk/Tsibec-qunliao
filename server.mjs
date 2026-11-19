@@ -17,7 +17,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn, execFile, execFileSync } from 'node:child_process';
+// spawn/execFile 用各系统通用的版本（Windows 能启动 npm 装的 .cmd、不弹黑窗口），名字不变，测试会按名字抽函数。
+import { spawnCli as spawn, execFileCli as execFile, execFileSyncCli as execFileSync, killProcessTree, withExtraPath, extraPathDirs, describeLaunch, openWindowsTerminal, IS_MAC, IS_WIN } from './platform.mjs';
 import { fileURLToPath } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -64,16 +65,7 @@ const AGY_LOG_DIR = path.join(HOME, '.gemini/antigravity-cli/log');
 fs.mkdirSync(GROUPS_DIR, { recursive: true });
 
 // Ensure rich PATH for child processes
-const CHILD_ENV = {
-  ...process.env,
-  PATH: [
-    '/usr/local/bin',
-    '/opt/homebrew/bin',
-    path.join(HOME, '.local/bin'),
-    path.join(HOME, '.gugu/agents/mise-bin'),
-    process.env.PATH || ''
-  ].filter(Boolean).join(':')
-};
+const CHILD_ENV = withExtraPath(process.env, extraPathDirs(HOME));
 
 const cliSelections = {};
 async function refreshCliPaths() {
@@ -314,6 +306,11 @@ function loadCodexModels() {
   }));
 }
 
+// 体检页显示：在哪个系统上、用的哪个程序文件、怎么启动的（Windows 上区分 .exe 和 npm 的 .cmd 包装）
+function launchInfo(installed, bin) {
+  return { platform: process.platform, ...(installed ? { launch: describeLaunch(bin) } : {}) };
+}
+
 // Check CLI installation and auth status (including Antigravity `agy` CLI)
 async function checkCliStatuses() {
   if (TEST_MODE) return Object.fromEntries(['codex', 'claude', 'gemini'].map(id => [id, { installed: false, loggedIn: false }]));
@@ -341,9 +338,9 @@ async function checkCliStatuses() {
   const geminiLoggedIn = (agyInstalled && await fileExists(agyInstallId)) || ( geminiInstalled && (await fileExists(geminiCreds) || geminiEnvKey) );
 
   return {
-    codex: { installed: codexInstalled, loggedIn: codexLoggedIn, bin: CLI_PATHS.codex, ...cliSelections.codex },
-    claude: { installed: claudeInstalled, loggedIn: claudeLoggedIn, bin: CLI_PATHS.claude, ...cliSelections.claude },
-    gemini: { installed: geminiInstalled, loggedIn: geminiLoggedIn, bin: agyInstalled ? CLI_PATHS.agy : CLI_PATHS.gemini }
+    codex: { installed: codexInstalled, loggedIn: codexLoggedIn, bin: CLI_PATHS.codex, ...cliSelections.codex, ...launchInfo(codexInstalled, CLI_PATHS.codex) },
+    claude: { installed: claudeInstalled, loggedIn: claudeLoggedIn, bin: CLI_PATHS.claude, ...cliSelections.claude, ...launchInfo(claudeInstalled, CLI_PATHS.claude) },
+    gemini: { installed: geminiInstalled, loggedIn: geminiLoggedIn, bin: agyInstalled ? CLI_PATHS.agy : CLI_PATHS.gemini, ...launchInfo(geminiInstalled, agyInstalled ? CLI_PATHS.agy : CLI_PATHS.gemini) }
   };
 }
 
@@ -736,7 +733,7 @@ function runSpawn(bin, args, options = {}) {
     const onAbort = () => {
       // CLI 启动器和它启动的工具进程一起终止，只影响本次调用的进程组。
       if (child.pid) {
-        try { process.kill(-child.pid, 'SIGKILL'); }
+        try { killProcessTree(child.pid); }
         catch (err) { if (err.code !== 'ESRCH') reject(err); }
       }
     };
@@ -2240,7 +2237,8 @@ function broadcastEvent(evt) {
 }
 
 function macNotify(title, body, sound) {
-  if (TEST_MODE) return;
+  // 系统通知只有 Mac 有；别的系统靠网页里的提示。
+  if (TEST_MODE || !IS_MAC) return;
   const q = s => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
   const script = `display notification ${q(body)} with title ${q(title)}` + (sound ? ' sound name "Glass"' : '');
   execFile('osascript', ['-e', script], () => {});
@@ -2656,6 +2654,14 @@ function computeContextSummary(group, agents) {
 }
 
 function launchTerminalLogin(cliType) {
+  const loginArgs = { claude: ['auth', 'login'], codex: ['login'], gemini: [] }[cliType];
+  if (!loginArgs) throw new Error('Unknown CLI type');
+  if (!IS_MAC) {
+    const bin = CLI_PATHS[cliType];
+    if (!IS_WIN || !bin) throw new Error(`请在终端里运行：${[cliType, ...loginArgs].join(' ')}`);
+    openWindowsTerminal(bin, loginArgs, CHILD_ENV);
+    return;
+  }
   let cmd = '';
   if (cliType === 'claude') {
     cmd = `PATH="/usr/local/bin:/opt/homebrew/bin:$PATH" '${CLI_PATHS.claude}' auth login`;
@@ -2810,7 +2816,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { cliStatuses });
     }
 
-    // 2. Launch CLI login in macOS Terminal
+    // 2. Launch CLI login in a terminal window (macOS Terminal / Windows 命令行窗口)
     if (req.method === 'POST' && pathname === '/api/cli-login') {
       await refreshCliPaths();
       const { cliType } = await readJsonBody(req);

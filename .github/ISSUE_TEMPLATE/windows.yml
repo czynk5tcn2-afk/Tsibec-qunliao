@@ -1,0 +1,40 @@
+name: Windows 上的问题
+description: 在 Windows 上用群聊遇到报错或通道接不上
+labels: [windows]
+body:
+  - type: markdown
+    attributes:
+      value: 谢谢反馈！Windows 版还没有真人完整测过，你的报告很有用。
+  - type: input
+    id: system
+    attributes:
+      label: 系统和 Node 版本
+      placeholder: 比如 Windows 11 24H2，Node 22.19.0（在 PowerShell 里运行 node -v 看）
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 哪个通道出问题
+      multiple: true
+      options: [ChatGPT（Codex CLI）, Claude Code, Gemini CLI, API 通道, 启动 / 停止脚本, 其他]
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: 通道状态截图
+      description: 设置 →「通道」页，或空群里的「先接上一个 AI」卡片截图。上面会写找到的程序文件和启动方式（直接启动 / npm 包装 / 经 cmd 启动）。
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: 报错原文
+      description: 群聊里显示的报错，或者 data\server-error.log 里的内容。贴之前看一眼，别带上 API 密钥。
+      render: text
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么出现的
+      placeholder: 比如：@Claude 发了一句话，等了一分钟后报错

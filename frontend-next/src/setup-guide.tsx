@@ -1,7 +1,7 @@
 // 接入 AI 的引导：空群里一个通道都不能用时显示整张卡；输入框里选了没接好的通道时弹出那一家的步骤。
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './core.mjs';
-import { channelStatus, setupRows, setupSteps } from './channel-status.mjs';
+import { channelStatus, launchLabel, setupRows, setupSteps } from './channel-status.mjs';
 import { Any, Face, Icon } from './ui';
 
 // 剪贴板接口被拒时退回老办法（选中隐藏文本框再复制），都不行就提示手动选中
@@ -39,13 +39,13 @@ function Row({ row, cli, onOpenSettings, onLogin }: Any) {
       <div className="setup-row-main">
         <div className="setup-row-head">
           <b>{a ? a.handle : 'API 通道'}</b>
-          <small>{a ? (cli?.[setupKey(a)]?.source || subtitle(a)) : (row.names.length > 3 ? `${row.names.slice(0, 3).join('、')} 等 ${row.names.length} 家` : row.names.join('、'))}</small>
+          <small>{a ? [cli?.[setupKey(a)]?.source || subtitle(a), launchLabel(cli?.[setupKey(a)])].filter(Boolean).join(' · ') : (row.names.length > 3 ? `${row.names.slice(0, 3).join('、')} 等 ${row.names.length} 家` : row.names.join('、'))}</small>
           <span className={`setup-st ${row.ok ? 'ok' : row.text === '没找到程序' ? 'bad' : 'warn'}`}>{row.ok ? '能用了' : row.text}</span>
         </div>
         {!row.ok && steps && (
           <>
             <p className="setup-note">{steps.note}</p>
-            {steps.cmds.length > 0 && <Cmd text={steps.cmds.join(' && ')} />}
+            {steps.cmds.length > 0 && <Cmd text={steps.cmds.join(steps.sep || ' && ')} />}
             {steps.canLogin && (
               <button type="button" className="btn btn-secondary btn-xs setup-login" onClick={() => onLogin(setupKey(a))}>在终端里打开登录</button>
             )}

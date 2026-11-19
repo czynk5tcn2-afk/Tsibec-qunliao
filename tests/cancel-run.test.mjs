@@ -1,7 +1,7 @@
 import { serverContext } from './vm-fixture.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn } from 'node:child_process';
+import { spawnCli as spawn, killProcessTree } from '../platform.mjs';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -24,7 +24,7 @@ function fixture(overrides = {}) {
   const agents = ['a', 'b'].map(id => ({ id, handle: id, type: 'custom-api', defaultEffort: 'high' }));
   const context = serverContext({ ...nextCore, ...accounting, crypto, TEST_MODE: false, withDocumentLease: nextCore.createKeyedQueue(), withNotionPageLease: nextCore.createKeyedQueue(),
     group, state: { groups: [group], agents }, liveRuns: new Map(), runContext: new AsyncLocalStorage(), notionTokenContext: new AsyncLocalStorage(),
-    AbortController, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval, delay, spawn, process, console,
+    AbortController, AbortSignal, setTimeout, clearTimeout, setInterval, clearInterval, delay, spawn, killProcessTree, process, console,
     activityContext, markActivity, activityStatus, shouldNotifyIdle, requestText,
     CHILD_ENV: process.env, SKIP_RE: /^\[跳过\]$/,
     saveState() {}, snapshotGroupFiles: () => ({}), skillDirsFor: () => [],
@@ -109,12 +109,12 @@ test('立即叫停终止 CLI 及其子进程，正常调用仍能结束', { time
     spawn(process.execPath, ['-e', 'console.log("ready"); setInterval(() => {}, 1000)'], { stdio: 'inherit' });
     setInterval(() => {}, 1000);`;
   const running = c.runContext.run(controller.signal, () => c.runSpawn(process.execPath, ['-e', program]));
-  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { killProcessTree(child.pid); } catch {} });
   await once(child.stdout, 'data');
   const rejected = assert.rejects(running, /已叫停/);
   controller.abort(new Error('已叫停'));
   await rejected;
-  assert.equal(child.signalCode, 'SIGKILL');
+  assert.ok(process.platform === 'win32' ? child.exitCode !== null : child.signalCode === 'SIGKILL');
   const normal = await c.runSpawn(process.execPath, ['-e', 'console.log("ok")']);
   assert.equal(normal.code, 0);
   assert.equal(normal.stdout.trim(), 'ok');
@@ -288,7 +288,7 @@ test('agy 报错后卡住不退出：外部检测判定失败，结束进程并�
       return { stop: () => clearTimeout(timer), noteOutput() {} };
     }
   }));
-  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { killProcessTree(child.pid); } catch {} });
   await assert.rejects(running, err => /INVALID_ARGUMENT/.test(err.message) && /ready/.test(err.stdout));
-  assert.equal(child.signalCode, 'SIGKILL');
+  assert.ok(process.platform === 'win32' ? child.exitCode !== null : child.signalCode === 'SIGKILL');
 });

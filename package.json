@@ -1,0 +1,16 @@
+{
+  "name": "multi-ai-group",
+  "version": "1.0.0",
+  "description": "多 AI 群聊协同工作台（直连本机 Claude / Codex / Gemini CLI 订阅 + 自定义 API + 增量游标补读 + ChatGPT-API 写 Notion）",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/run-all.mjs",
+    "typecheck": "npm --prefix frontend-next run typecheck",
+    "build": "npm --prefix frontend-next run build",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "dependencies": {
+    "undici": "^8.12.4"
+  }
+}

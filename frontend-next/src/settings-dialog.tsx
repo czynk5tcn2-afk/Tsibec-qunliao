@@ -1,0 +1,414 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { cliKey, channelStatus } from './channel-status.mjs';
+import { modelIds, mergeModelEdits } from './model-catalog.mjs';
+import { splitModels } from './model-groups.mjs';
+import { api } from './core.mjs';
+import { secretFields } from './settings-secrets.mjs';
+import { Any, Icon, Switch, Face, whoColor } from './ui';
+
+type Page = 'channels' | 'notion' | 'notify';
+const EDIT_KEYS = ['cleanPrompt', 'baseUrl', 'apiKey', 'models', 'systemPrompt'];
+const ADD = '__add';
+
+const toList = (x: Any) => String(x || '').split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+const normalize = (a: Any) => ({ ...a, apiKey: '', models: Array.isArray(a.models) ? a.models.join(', ') : String(a.models || '') });
+
+export function SettingsDialog({ boot, load, notify, ask, onModelsUpdated, onClose }: Any) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [page, setPage] = useState<Page>('channels');
+  const [config, setConfig] = useState<Any[]>(boot.state.agents.map(normalize));
+  const [activeId, setActiveId] = useState<string>(boot.state.agents[0]?.id || '');
+  const [token, setToken] = useState('');
+  const [showOlder, setShowOlder] = useState(false);
+  const [newModel, setNewModel] = useState('');
+  const [perm, setPerm] = useState(() => ('Notification' in window ? Notification.permission : 'unsupported'));
+  const previous = useRef<Any[]>(boot.state.agents.map(normalize));
+  const versions = useRef<Record<string, number>>({});
+  const [refreshState, setRefreshState] = useState<Record<string, Any>>({});
+  // 设置是置顶弹窗，主页面的提示条会被挡住，结果要在弹窗里自己显示
+  const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
+
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+
+  // 服务端数据更新时，没改过的字段跟着更新，改过的保留草稿
+  useEffect(() => {
+    const before = previous.current;
+    const incoming = boot.state.agents.map(normalize);
+    previous.current = incoming;
+    setConfig((draft) => incoming.map((next: Any) => {
+      const old = before.find((a) => a.id === next.id);
+      const edited = draft.find((a) => a.id === next.id);
+      if (!old || !edited) return edited || next;
+      return Object.fromEntries(Object.keys({ ...next, ...edited }).map((key) =>
+        [key, key === 'models' ? mergeModelEdits(next.models, old.models, edited.models).join(', ') : JSON.stringify(edited[key]) === JSON.stringify(old[key]) ? next[key] : edited[key]]));
+    }));
+  }, [boot.state.agents]);
+
+  const changes = config.flatMap((draft: Any) => {
+    const before = previous.current.find((a) => a.id === draft.id);
+    const changed = Object.fromEntries(EDIT_KEYS.filter((key) => (key !== 'apiKey' || secretFields(draft.apiKey).apiKey) && JSON.stringify(draft[key]) !== JSON.stringify(before?.[key])).map((key) => [key, draft[key]]));
+    return Object.keys(changed).length ? [{ id: draft.id, ...changed, ...(Object.hasOwn(changed, 'models') ? { expectedModels: modelIds(before?.models) } : {}) }] : [];
+  });
+  const changeCount = changes.reduce((n, c) => n + Object.keys(c).filter((k) => EDIT_KEYS.includes(k)).length, 0);
+
+  const run = async (fn: () => Promise<Any>) => {
+    try {
+      const r = await fn();
+      if (r === undefined) return;
+      if (r?.ok === false) throw Error(r.error || '操作没完成');
+      notify(r?.message || '已保存');
+      setMsg({ text: r?.message || '已保存' });
+      await load();
+      return r;
+    } catch (e) {
+      notify((e as Error).message);
+      setMsg({ text: (e as Error).message, bad: true });
+    }
+  };
+
+  const close = async () => {
+    if (changeCount && !(await ask('关掉设置？', `还有 ${changeCount} 处改动没保存，关掉就丢了。`))) return;
+    ref.current?.close();
+    onClose();
+  };
+
+  const refreshModels = async (agent: Any) => {
+    const id = agent.id;
+    const version = (versions.current[id] || 0) + 1;
+    versions.current[id] = version;
+    setRefreshState((s) => ({ ...s, [id]: { busy: true } }));
+    try {
+      const r = await api('/api/agents/refresh-models', { agentId: id, baseUrl: agent.baseUrl, ...secretFields(agent.apiKey) });
+      if (r.ok === false || !Array.isArray(r.models) || !r.models.length) throw Error(r.error || '没拿到模型列表');
+      if (!r.persisted || !r.modelCatalog) throw Error('服务端还没保存模型目录，确认服务已更新；草稿保留。');
+      const baseline = previous.current.find((a) => a.id === id)?.models || '';
+      onModelsUpdated(r.modelCatalog);
+      if (versions.current[id] !== version) return;
+      setConfig((draft) => draft.map((a) => {
+        if (a.id !== id) return a;
+        if (a.baseUrl !== agent.baseUrl || a.apiKey !== agent.apiKey) return { ...a, refreshNotice: '刷的是已保存的接口；地址或密钥草稿变了，保存后再刷一次。' };
+        const merged = mergeModelEdits(r.modelCatalog.models, baseline, toList(a.models));
+        return { ...a, models: merged.join(', '), refreshNotice: `刚刷新：找到 ${r.models.length} 个，新增 ${r.addedCount || 0} 个，模型目录已自动保存。` };
+      }));
+      setRefreshState((s) => ({ ...s, [id]: { busy: false } }));
+    } catch (e) {
+      if (versions.current[id] === version) setRefreshState((s) => ({ ...s, [id]: { busy: false, error: (e as Error).message } }));
+    }
+  };
+
+  const cur = config.find((a) => a.id === activeId);
+  const edit = (key: string, value: Any) => setConfig((d) => d.map((x) => (x.id === activeId ? { ...x, [key]: value } : x)));
+  const subs = config.filter((a) => a.type !== 'custom-api');
+  const apis = config.filter((a) => a.type === 'custom-api');
+  const cli = boot.cliStatuses || {};
+
+  const row = (a: Any) => {
+    const st = channelStatus(a, cli);
+    return (
+      <button key={a.id} type="button" className={`set-ch ${a.id === activeId ? 'on' : ''}`} style={{ '--who': whoColor(a) } as React.CSSProperties}
+        onClick={() => { setActiveId(a.id); setShowOlder(false); setNewModel(''); }}>
+        <Face agent={a} size={30} />
+        <span className="set-ch-text"><b>{a.handle}</b><small>{a.defaultModel || toList(a.models)[0] || '没有模型'}</small></span>
+        <span className={`set-st ${st.ok ? '' : 'warn'}`}>{st.text}</span>
+      </button>
+    );
+  };
+
+  const modelsPane = (a: Any) => {
+    const list = toList(a.models);
+    const { recent, older } = splitModels(list, [a.defaultModel]);
+    const chip = (m: string) => (
+      <span key={m} className={`set-chip ${m === a.defaultModel ? 'def' : ''}`}>
+        {m}{m === a.defaultModel ? ' · 默认' : ''}
+        {m !== a.defaultModel && (
+          <button type="button" aria-label={`从列表里去掉 ${m}`} title="从列表里去掉" onClick={() => edit('models', list.filter((x) => x !== m).join(', '))}>
+            <Icon name="close" size={10} />
+          </button>
+        )}
+      </span>
+    );
+    const addModel = () => {
+      const id = newModel.trim();
+      if (!id) return;
+      if (!list.includes(id)) edit('models', [...list, id].join(', '));
+      setNewModel('');
+    };
+    const rs = refreshState[a.id] || {};
+    return (
+      <div className="set-field">
+        <div className="row justify-between">
+          <span className="set-label">模型 <small>{list.length} 个</small></span>
+          <button type="button" className="btn btn-secondary btn-xs" disabled={rs.busy} onClick={() => refreshModels(a)}>
+            <Icon name="refresh" size={12} />
+            {rs.busy ? '正在刷新…' : a.type === 'custom-api' ? '从接口拉取' : '从本机刷新'}
+          </button>
+        </div>
+        <div className="set-chips">
+          {recent.map(chip)}
+          {showOlder && older.map(chip)}
+          {older.length > 0 && (
+            <button type="button" className="set-chip more" onClick={() => setShowOlder(!showOlder)}>
+              {showOlder ? '收起旧型号' : `另有 ${older.length} 个旧型号`}
+            </button>
+          )}
+        </div>
+        <div className="set-add-model">
+          <input aria-label="加一个型号" placeholder="手动加一个型号 ID，回车加入" value={newModel}
+            onChange={(e) => setNewModel(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); addModel(); } }} />
+          <button type="button" className="btn btn-ghost btn-xs" disabled={!newModel.trim()} onClick={addModel}>加入</button>
+        </div>
+        {(rs.error || a.refreshNotice) && <p className={`set-note ${rs.error ? 'err' : ''}`} role="status">{rs.error || a.refreshNotice}</p>}
+      </div>
+    );
+  };
+
+  const detail = (a: Any) => {
+    const st = channelStatus(a, cli);
+    const key = cliKey(a.type);
+    const c = cli[key];
+    return (
+      <>
+        <div className="row gap-3">
+          <Face agent={a} size={40} />
+          <div className="grow">
+            <b className="set-title">{a.handle}</b>
+            <div className={`set-st ${st.ok ? '' : 'warn'}`}>{a.type === 'custom-api' ? 'API 通道' : '本机订阅'}，{st.text}</div>
+          </div>
+        </div>
+
+        {a.type !== 'custom-api' && c?.bin && (
+          <div className="set-field">
+            <span className="set-label">程序位置{c.version ? <small>版本 {c.version}</small> : null}</span>
+            <div className="row gap-2">
+              <div className="set-path grow" title={c.bin}><span>{c.bin}</span></div>
+              {key !== 'gemini' && (
+                <button type="button" className="btn btn-secondary btn-xs" onClick={() => run(() => api('/api/cli-login', { cliType: key }))}>
+                  {st.ok ? '重新登录' : '登录'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {a.type === 'custom-api' && (
+          <>
+            <label className="set-field">
+              <span className="set-label">接口地址</span>
+              <input value={a.baseUrl || ''} placeholder="https://api.example.com/v1" onChange={(e) => edit('baseUrl', e.target.value)} />
+            </label>
+            <label className="set-field">
+              <span className="set-label">密钥</span>
+              <input type="password" autoComplete="off" value={a.apiKey || ''} placeholder={a.apiKeySet ? '已填，留空不改' : 'sk-…'} onChange={(e) => edit('apiKey', e.target.value)} />
+            </label>
+          </>
+        )}
+
+        <div className="row gap-3">
+          <div className="grow">
+            <b>只当群聊成员</b>
+            <p className="set-note">不带 CLI 自带的编程助手提示词，只按群聊角色说话。</p>
+          </div>
+          <Switch ariaLabel="只当群聊成员" checked={a.cleanPrompt !== false} onChange={(v) => edit('cleanPrompt', v)} />
+        </div>
+
+        {modelsPane(a)}
+
+        <label className="set-field">
+          <span className="set-label">角色提示词 <small>可不填</small></span>
+          <textarea rows={4} placeholder="给这个 AI 定分工、语气或习惯…" value={a.systemPrompt || ''} onChange={(e) => edit('systemPrompt', e.target.value)} />
+        </label>
+      </>
+    );
+  };
+
+  const addPane = (
+    <>
+      <b className="set-title">加一个通道</b>
+      <p className="set-note">点一家就加进来，之后在左边点它填密钥。</p>
+      <div className="set-presets">
+        {(boot.vendorPresets || []).map((v: Any) => {
+          const exists = boot.state.agents.some((a: Any) => a.handle.toLowerCase() === v.handle.toLowerCase());
+          return (
+            <button key={v.vendor} type="button" className="btn btn-secondary btn-sm" disabled={exists} title={exists ? '已经加过了' : `加入 ${v.vendor}`}
+              onClick={() => run(async () => {
+                const r = await api('/api/agents', { handle: v.handle, name: v.name, color: v.color, baseUrl: v.baseUrl, apiKey: '', models: v.models });
+                if (r?.agent?.id) setActiveId(r.agent.id);
+                return { ...r, message: `已加入 ${v.handle}，在下面填密钥后点保存` };
+              })}>
+              {v.vendor}{exists && <small>已加</small>}
+            </button>
+          );
+        })}
+      </div>
+      <div className="set-row">
+        <div className="grow">
+          <b>别的接口</b>
+          <p className="set-note">只要兼容 OpenAI 格式就能接，自己填地址和密钥。</p>
+        </div>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => run(async () => {
+          // 填错时不丢内容：带着原来填的和错误原因重新弹出，直到成功或取消
+          let values = ['', 'https://', '', ''], problem = '';
+          for (;;) {
+            const v = await ask('加一个接口', problem, [
+              { label: '名字（比如 Groq）', value: values[0] },
+              { label: '接口地址（比如 https://api.groq.com/openai/v1）', value: values[1] },
+              { label: '密钥', type: 'password', value: values[2] },
+              { label: '模型 ID，多个用逗号隔开', value: values[3] },
+            ]);
+            if (!v) return undefined;
+            values = v;
+            const handle = v[0].trim().replace(/^@/, '');
+            let baseUrl = v[1].trim();
+            if (baseUrl && !/^https?:\/\//i.test(baseUrl)) baseUrl = 'https://' + baseUrl;
+            baseUrl = baseUrl.replace(/\/chat\/completions\/?$/i, '').replace(/\/+$/, '');
+            problem = !handle ? '名字没填。'
+              : boot.state.agents.some((a: Any) => a.handle.toLowerCase() === handle.toLowerCase()) ? `已经有叫 ${handle} 的通道了，换个名字。`
+              : !/^https?:\/\/[^/\s]+\.[^/\s]+/i.test(baseUrl) ? '接口地址不对，要写完整网址，比如 https://api.groq.com/openai/v1。'
+              : !v[3].split(/[,，\s]+/).some((x: string) => x.trim()) ? '至少填一个模型 ID。'
+              : '';
+            if (problem) continue;
+            try {
+              const r = await api('/api/agents', { handle, baseUrl, ...secretFields(v[2]), models: v[3].split(/[,，\s]+/).map((x: string) => x.trim()).filter(Boolean).join(', ') });
+              if (r?.ok === false) throw Error(r.error || '没加上');
+              if (r?.agent?.id) setActiveId(r.agent.id);
+              return { ...r, message: `已加入 ${handle}` };
+            } catch (e) {
+              problem = `没加上：${(e as Error).message}`;
+            }
+          }
+        })}>
+          <Icon name="plus" size={12} />
+          自己填
+        </button>
+      </div>
+    </>
+  );
+
+  const notionOn = !!boot.state.notionTokenSet;
+  const n = boot.state.notify || {};
+
+  return (
+    <dialog ref={ref} className="settings-dialog" aria-label="设置" onCancel={(e) => { e.preventDefault(); close(); }}>
+      <nav className="set-nav">
+        <h2>设置</h2>
+        {([['channels', '通道', config.length], ['notion', 'Notion'], ['notify', '回复提醒']] as [Page, string, number?][]).map(([id, label, count]) => (
+          <button key={id} type="button" className={page === id ? 'on' : ''} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>
+            {label}{count ? <small>{count}</small> : null}
+          </button>
+        ))}
+        <span className="grow" />
+        <button type="button" className="set-close" onClick={close}>
+          <Icon name="close" size={14} />
+          关闭
+        </button>
+      </nav>
+
+      {page === 'channels' && (
+        <>
+          <div className="set-list">
+            <h3>订阅（本机登录）</h3>
+            {subs.map(row)}
+            <h3>API</h3>
+            {apis.map(row)}
+            <button type="button" className={`set-ch add ${activeId === ADD ? 'on' : ''}`} onClick={() => setActiveId(ADD)}>
+              <Icon name="plus" size={14} />
+              加一个通道
+            </button>
+          </div>
+          <div className="set-detail">
+            <div className="set-detail-body">{activeId === ADD ? addPane : cur ? detail(cur) : null}</div>
+            <div className="set-foot">
+              <span className={`set-note ${msg?.bad ? 'danger-text' : ''}`} role="status">{changeCount ? `改了 ${changeCount} 处，还没保存` : msg?.text || '没有没保存的改动'}</span>
+              <button type="button" className="btn btn-primary btn-sm" disabled={!changeCount}
+                onClick={() => run(async () => {
+                  const submitted = changes;
+                  const r = await api('/api/agents/batch-update', { updates: submitted });
+                  if (r.ok !== false) setConfig(draft => draft.map(a => {
+                    const sent: Any = submitted.find(c => c.id === a.id);
+                    return sent?.apiKey && a.apiKey === sent.apiKey ? { ...a, apiKey: '', apiKeySet: true } : a;
+                  }));
+                  return r;
+                })}>
+                保存
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {page === 'notion' && (
+        <div className="set-page">
+          <b className="set-title">Notion</b>
+          <div className="set-row first">
+            <div className="grow">
+              <b>集成密钥</b>
+              <div className={`set-st ${notionOn ? '' : 'warn'}`}>{notionOn ? '已填，API 通道能读授权给它的页面' : '还没填'}</div>
+            </div>
+            {notionOn && (
+              <button type="button" className="btn btn-ghost btn-xs danger-text" onClick={() => run(async () => {
+                if (await ask('清除 Notion 密钥？', '清除后 API 通道就读不了 Notion 了。')) return api('/api/settings/notion', { clear: true });
+              })}>清除</button>
+            )}
+          </div>
+          <div className="row gap-2">
+            <input className="grow" type="password" aria-label="Notion 密钥" autoComplete="off" placeholder={notionOn ? '换一个密钥：粘贴新的 ntn_…' : '粘贴 ntn_… 或 secret_…'} value={token} onChange={(e) => setToken(e.target.value)} />
+            <button type="button" className="btn btn-primary btn-sm" disabled={!secretFields(token, 'token').token} onClick={() => run(async () => {
+              const r = await api('/api/settings/notion', secretFields(token, 'token'));
+              setToken('');
+              return r;
+            })}>保存并测试</button>
+          </div>
+          <div className="set-row">
+            <div className="grow">
+              <b>写 Notion 前先问我</b>
+              <p className="set-note">每次写入或整页重写，先在群里出一张审批卡，一直等你点允许。</p>
+            </div>
+            <Switch ariaLabel="写 Notion 前先问我" checked={boot.state.notionWrite?.confirm !== false} onChange={(v) => run(() => api('/api/settings/notion-write', { confirm: v }))} />
+          </div>
+          <div className="set-row">
+            <div className="grow">
+              <b>谁能写</b>
+              <p className="set-note">只有 ChatGPT-API。其他 API 通道只读；订阅通道用各自应用里的 Notion 连接。</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {page === 'notify' && (
+        <div className="set-page">
+          <b className="set-title">回复提醒</b>
+          <div className="set-row first">
+            <div className="grow">
+              <b>回复完成或出错时提醒我</b>
+              <p className="set-note">5 分钟没动静、等你审批 Notion 时也会提醒。</p>
+            </div>
+            <Switch ariaLabel="回复完成或出错时提醒我" checked={n.enabled !== false} onChange={(v) => run(() => api('/api/settings/notify', { enabled: v }))} />
+          </div>
+          <div className="set-row">
+            <div className="grow"><b>提示音</b></div>
+            <Switch ariaLabel="提示音" checked={n.sound !== false} onChange={(v) => run(() => api('/api/settings/notify', { sound: v }))} />
+          </div>
+          <div className="set-row">
+            <div className="grow">
+              <b>浏览器通知</b>
+              <div className={`set-st ${perm === 'granted' ? '' : 'warn'}`}>
+                {{ granted: '已允许', denied: '被拒绝了，要去浏览器设置里打开', default: '还没允许', unsupported: '这个浏览器不支持' }[perm] || perm}
+              </div>
+            </div>
+            {perm === 'default' && (
+              <button type="button" className="btn btn-secondary btn-xs" onClick={() => Notification.requestPermission().then(setPerm)}>
+                <Icon name="bell" size={12} />
+                去允许
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => run(() => api('/api/settings/notify', { test: 'mac' }))}>发一条试试</button>
+          </div>
+        </div>
+      )}
+    </dialog>
+  );
+}

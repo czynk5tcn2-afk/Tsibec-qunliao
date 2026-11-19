@@ -50,7 +50,7 @@ test('slow CLI auth probe yields to the event loop and reports status when it co
   const source = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
   const probe = source.match(/async function checkCliStatuses\(\) \{[^]*?\n}/)[0];
   let completeAuth;
-  const context = vm.createContext({ TEST_MODE: false, CLI_PATHS: { codex: 'codex', claude: 'claude', agy: 'agy', gemini: 'gemini' }, HOME: '/mock', CHILD_ENV: {}, cliSelections: {}, process: { env: {} }, path: { join: (...x) => x.join('/') }, fileExists: async () => true, fs: { promises: { stat: async () => ({ size: 100 }) } }, execFile: (file, args, opts, done) => { completeAuth = () => done(null, '{"loggedIn":true}'); } });
+  const context = vm.createContext({ TEST_MODE: false, CLI_PATHS: { codex: 'codex', claude: 'claude', agy: 'agy', gemini: 'gemini' }, HOME: '/mock', CHILD_ENV: {}, cliSelections: {}, process: { env: {} }, path: { join: (...x) => x.join('/') }, fileExists: async () => true, launchInfo: () => ({}), fs: { promises: { stat: async () => ({ size: 100 }) } }, execFile: (file, args, opts, done) => { completeAuth = () => done(null, '{"loggedIn":true}'); } });
   const result = vm.runInContext(`${probe}\ncheckCliStatuses()`, context);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(typeof completeAuth, 'function'); // unrelated I/O still runs while probe is pending

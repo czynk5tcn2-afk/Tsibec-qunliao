@@ -4,9 +4,9 @@
 
 ![群聊界面（演示数据）](docs/screenshot.png)
 
-*A local multi-AI group chat for macOS: @mention Codex, Claude Code, Gemini and any OpenAI-compatible API in one thread. Subscription channels drive the CLIs you are already logged into.*
+*A local multi-AI group chat for macOS and Windows: @mention Codex, Claude Code, Gemini and any OpenAI-compatible API in one thread. Subscription channels drive the CLIs you are already logged into.*
 
-> **只支持 macOS。** 没有给 Windows / Linux 做适配，也没在上面测过，详见下面的「系统支持」。
+> **主要在 macOS 上用。** Windows 已做适配，自动测试通过，但还没有真人在 Windows 上完整用过，遇到问题欢迎[提 Issue](https://github.com/czynk5tcn2-afk/Tsibec-qunliao/issues/new/choose)。详见下面的「系统支持」。
 
 ## 能做什么
 
@@ -22,7 +22,7 @@
 
 ## 安装
 
-需要 macOS 和 [Node.js](https://nodejs.org/) 22.19 以上。
+需要 macOS 或 Windows 10/11，以及 [Node.js](https://nodejs.org/) 22.19 以上。
 
 ```bash
 git clone https://github.com/czynk5tcn2-afk/Tsibec-qunliao.git
@@ -33,20 +33,22 @@ npm start
 
 浏览器打开 <http://127.0.0.1:3210>（端口被占了可以 `PORT=3300 npm start` 换一个）。**还没装任何 AI 工具也能先看看**：打开 <http://127.0.0.1:3210/?demo> 是演示模式，全是示例数据，不会真的发给任何 AI。
 
+**Windows**：下载或 `git clone` 后双击项目里的 `启动群聊.bat`，第一次会自动装依赖，然后在后台开服务（不留窗口）并打开网页；关掉双击 `停止群聊.bat`。日志在 `data\server.log`、`data\server-error.log`。
+
 ### 接上 AI（至少接一个）
 
 | 通道 | 需要什么 | 怎么登录 |
 |---|---|---|
-| ChatGPT | [Codex CLI](https://github.com/openai/codex)，或装了 ChatGPT / Codex 桌面应用 | 终端运行 `codex login` |
-| Claude | [Claude Code](https://docs.claude.com/en/docs/claude-code)，或 Claude 桌面应用 | 终端运行 `claude`，按提示登录 |
-| Gemini | `Gemini.app`（自带 `agy`，能用订阅额度里的模型）或单独装的 [Gemini CLI](https://github.com/google-gemini/gemini-cli) | 打开 Gemini.app 登录；或终端运行 `gemini` |
+| ChatGPT | [Codex CLI](https://github.com/openai/codex)，Mac 上装了 ChatGPT / Codex 桌面应用也行 | 终端运行 `codex login` |
+| Claude | [Claude Code](https://docs.claude.com/en/docs/claude-code)，Mac 上装了 Claude 桌面应用也行 | 终端运行 `claude`，按提示登录 |
+| Gemini | Mac 上的 `Gemini.app`（自带 `agy`，能用订阅额度里的模型），或单独装的 [Gemini CLI](https://github.com/google-gemini/gemini-cli) | 打开 Gemini.app 登录；或终端运行 `gemini` |
 | API | 对应厂商的 API 密钥 | 页面右上角「设置」里填 |
 
 第一次打开时如果一个都还没接好，聊天区会显示「先接上一个 AI」卡片：每家缺什么、该复制哪条命令都写在上面，接好后点「重新检查」。之后输入框左下角的通道菜单里，没接好的通道会灰掉并写明原因。
 
-程序会自己在常见位置找这些工具（`/Applications`、`~/.local/bin`、Homebrew 目录和你的 `PATH`）。设置里每个通道旁边会显示「已登录 / 没登录 / 没找到程序」。
+程序会自己在常见位置找这些工具：Mac 上是 `/Applications`、`~/.local/bin`、Homebrew 目录和你的 `PATH`；Windows 上是 `%USERPROFILE%\.local\bin`（Claude 原生安装）、`%APPDATA%\npm`（npm 全局安装）、WinGet 目录和你的 `PATH`，`.exe` 和 npm 的 `.cmd` 都认。设置里每个通道旁边会显示「已登录 / 没登录 / 没找到程序」。
 
-### 开机自动运行（可选）
+### Mac：开机自动运行（可选）
 
 ```bash
 zsh launcher/install-autostart.sh
@@ -58,18 +60,20 @@ zsh launcher/install-autostart.sh
 
 ## 系统支持
 
-只在 macOS 上开发和测试。Windows 上大致是这样（没实测，按代码推断）：
+在 macOS 上开发和日常使用。Windows 版写好了适配，GitHub 自动测试每次都在 Windows 上跑（找程序、启动 npm 装的 `.cmd`、中文和特殊符号参数、叫停、启动/停止脚本），但**还没有真人在 Windows 上登录真账号完整用过**。
 
-| 功能 | Windows |
-|---|---|
-| 网页界面、群聊、楼层补读、自由讨论、导出、演示模式、写 Notion | 大概率能用 |
-| API 通道（OpenAI、DeepSeek、Kimi 等） | 大概率能用 |
-| ChatGPT / Claude 订阅通道 | **不能用**：只在 Mac 的安装位置找命令行工具，调用方式也不支持 Windows 的 `.cmd` |
-| Gemini 订阅通道 | **不能用**：依赖 Mac 上 `Gemini.app` 自带的 `agy` |
-| 「立即叫停」 | 可能停不下正在跑的 AI 进程 |
-| 开机自启、启动器、停止脚本、「在终端里打开登录」、系统通知 | 不能用（都是 Mac 专用功能），网页内提示照常 |
+| 功能 | macOS | Windows |
+|---|---|---|
+| 网页界面、群聊、楼层补读、自由讨论、导出、演示模式、写 Notion | ✅ | ✅ 自动测试通过 |
+| API 通道（OpenAI、DeepSeek、Kimi 等） | ✅ | ✅ 自动测试通过 |
+| ChatGPT（Codex CLI）、Claude Code 订阅通道 | ✅ | 应该能用：认得 `.exe` 和 npm 的 `.cmd`，没用真账号测过 |
+| Gemini 订阅通道 | ✅（`Gemini.app` 的 `agy` 或 Gemini CLI） | 只能用 npm 装的 Gemini CLI（Windows 没有 `Gemini.app`），没用真账号测过 |
+| 「立即叫停」 | ✅ | ✅ 用 `taskkill` 连子进程一起停，自动测试通过 |
+| 启动 / 停止 | 启动器、开机自启、`停止群聊.command` | `启动群聊.bat`、`停止群聊.bat`（不做开机自启） |
+| 「在终端里打开登录」 | ✅ 打开「终端」 | 打开一个命令行窗口 |
+| 系统通知 | ✅ | 没有，网页内提示照常 |
 
-也就是说，在 Windows 上它只是一个「接 API 的多 AI 群聊」，用不了订阅额度。Linux 情况类似，但叫停应该正常。欢迎提 PR 补上适配。
+在 Windows 上碰到问题，请截一张设置里「通道」页或「先接上一个 AI」卡片的图（会写出找到的是哪个程序、怎么启动的），连同报错原文一起[提 Issue](https://github.com/czynk5tcn2-afk/Tsibec-qunliao/issues/new/choose)。Linux 没专门适配，自动测试也在 Linux 上跑，大体和 Mac 的命令行用法一样。
 
 ## 安全和隐私
 

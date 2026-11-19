@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawnCli as spawn, killProcessTree } from '../platform.mjs';
 import { once } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
@@ -66,14 +66,14 @@ test('CLI 超过原时长上限仍正常完成，输出更新活动时间', { ti
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let child;
   const c = vm.createContext({
-    runContext: new AsyncLocalStorage(), markActivity, process, CHILD_ENV: process.env,
+    runContext: new AsyncLocalStorage(), markActivity, process, killProcessTree, CHILD_ENV: process.env,
     setTimeout, clearTimeout, spawn: (...args) => (child = spawn(...args))
   });
   vm.runInContext(extract('runSpawn'), c);
   const activity = { lastActivityAt: 0, stage: 'starting', idleNotified: true };
   const running = activityContext.run(activity, () => c.runSpawn(process.execPath,
     ['-e', 'console.log("ready"); setTimeout(() => console.log("done"), 80)']));
-  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+  t.after(() => { try { killProcessTree(child.pid); } catch {} });
   await once(child.stdout, 'data');
   t.mock.timers.tick(11 * 60000);
   const result = await running;

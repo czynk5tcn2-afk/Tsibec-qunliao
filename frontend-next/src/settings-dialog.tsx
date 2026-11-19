@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { cliKey, channelStatus } from './channel-status.mjs';
+import { cliKey, channelStatus, launchLabel } from './channel-status.mjs';
 import { modelIds, mergeModelEdits } from './model-catalog.mjs';
 import { splitModels } from './model-groups.mjs';
 import { api } from './core.mjs';
@@ -182,7 +182,7 @@ export function SettingsDialog({ boot, load, notify, ask, onModelsUpdated, onClo
 
         {a.type !== 'custom-api' && c?.bin && (
           <div className="set-field">
-            <span className="set-label">程序位置{c.version ? <small>版本 {c.version}</small> : null}</span>
+            <span className="set-label">程序位置{c.version ? <small>版本 {c.version}</small> : null}{launchLabel(c) ? <small>{launchLabel(c)}</small> : null}</span>
             <div className="row gap-2">
               <div className="set-path grow" title={c.bin}><span>{c.bin}</span></div>
               {key !== 'gemini' && (

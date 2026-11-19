@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawnCli as spawn, killProcessTree, IS_WIN } from './platform.mjs';
 import { createInterface } from 'node:readline';
 
 // Only initialization and model/list: no threads, turns, login or config mutations.
@@ -16,6 +16,8 @@ export function listCodexModels(bin, env) {
       clearTimeout(timer);
       lines.close();
       child.stdin.end();
+      // Windows 上 npm 装的 codex 是 node 再起真正的程序，只杀外层会留下 app-server，整棵结束。
+      if (IS_WIN) { killProcessTree(child.pid); return void (error ? reject(error) : resolve({ models, modelEfforts })); }
       child.kill('SIGTERM');
       const killTimer = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 1000);
       killTimer.unref();

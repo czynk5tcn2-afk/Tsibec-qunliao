@@ -1,8 +1,12 @@
 name: test
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -11,3 +15,20 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix frontend-next
       - run: npm test
+      # Windows 启动脚本：开服务、确认能访问、再关掉
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          QUNLIAO_NO_BROWSER: '1'
+          MULTI_AI_TEST_MODE: '1'
+          MULTI_AI_DATA_DIR: ${{ runner.temp }}\qunliao-data
+        run: |
+          cmd /c 启动群聊.bat
+          if ($LASTEXITCODE) { exit 1 }
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3210/).StatusCode
+          cmd /c 停止群聊.bat
+          Start-Sleep 1
+          if (Get-NetTCPConnection -LocalPort 3210 -State Listen -ErrorAction SilentlyContinue) { throw '停止脚本没关掉服务' }
+      - if: runner.os == 'Windows' && always()
+        shell: pwsh
+        run: Get-Content data/server.log, data/server-error.log -ErrorAction SilentlyContinue

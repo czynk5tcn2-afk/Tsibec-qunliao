@@ -21,7 +21,7 @@ test('agy diagnostics and empty catalogs never become model rows', () => {
   assert.deepEqual(parseAgyModels('Fetching available models...\nERROR: not logged in\nMODEL  DISPLAY NAME\ngemini-4-argon\n'), []);
 });
 
-test('empty agy discovery rejects without mutating the saved list', async () => {
+test('empty agy discovery rejects without mutating the saved list', { skip: process.platform === 'win32' && 'Windows 没有 /usr/bin/true' }, async () => {
   const agent = { type: 'cli-gemini', models: ['kept-model'] };
   await assert.rejects(refreshAgentModels({ agent, agyPath: '/usr/bin/true', childEnv: {} }), /未返回有效模型/);
   assert.deepEqual(agent.models, ['kept-model']);

@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { activityContext, markActivity, activityStatus, shouldNotifyIdle, requestText, claudeResult } from './reply-runtime.mjs';
-import { readCodexTurns, readClaudeContexts, previousUsage, codexUsage, repairUsageHistory, estimateUsageCost, recordUsageCall, summarizeAgentUsage, normalizeApiUsage } from './usage-accounting.mjs';
+import { readCodexTurns, readClaudeContexts, previousUsage, codexUsage, agyTotals, previousAgyTotals, agyTurnUsage, repairUsageHistory, estimateUsageCost, recordUsageCall, summarizeAgentUsage, normalizeApiUsage } from './usage-accounting.mjs';
 
 import { unreadPublicMessages, createKeyedQueue, readCompleteMarkdown, requireCompleteMarkdown, latestWritesPerPage, planBacklogSpill, BACKLOG_INLINE_LIMIT_BYTES, utf8Bytes } from './next-core.mjs';
 
@@ -815,7 +815,11 @@ function recoverCliUsage(stdout = '', type, previous = {}) {
   }
   if (type === 'cli-gemini') {
     const receipt = events.findLast(event => event.result?.usage)?.result.usage || events.findLast(event => event.step_update?.usage)?.step_update.usage;
-    if (receipt) return { inputTokens: receipt.input_tokens ?? null, cachedTokens: receipt.cache_read_tokens ?? 0, outputTokens: receipt.output_tokens ?? null, billableOutputTokens: receipt.output_tokens == null ? null : receipt.output_tokens + (receipt.thinking_tokens || 0), measurement: 'partial', contextTokens: null, contextDeltaTokens: null };
+    const totals = agyTotals(receipt);
+    if (totals) {
+      const turn = agyTurnUsage(totals, previous.sessionTotals?.source === 'agy' ? previous.sessionTotals : null);
+      return { inputTokens: turn.inputTokens, cachedTokens: turn.cachedTokens, outputTokens: turn.outputTokens, billableOutputTokens: turn.outputTokens + turn.thinkingTokens, sessionTotals: totals, measurement: 'partial', contextTokens: null, contextDeltaTokens: null };
+    }
   }
   return { measurement: 'unknown', inputTokens: null, cachedTokens: null, outputTokens: null, contextTokens: null, contextDeltaTokens: null };
 }
@@ -1165,10 +1169,12 @@ async function invokeGeminiCli({ group, agent, agentState, model, effort, prompt
 
     const finalReply = reply || '(已完成操作)';
     const replyTokens = estimateTokens(finalReply);
-    // agy 的 input_tokens 不含缓存命中部分（和 Claude 一样分开报），总输入要加回去，否则缓存率会超过 100%
-    const cachedTokens = exactUsage ? (exactUsage.cache_read_tokens || 0) : 0;
-    const inputTokens = exactUsage?.input_tokens == null ? null : exactUsage.input_tokens + cachedTokens;
-    const thinkingTokens = exactUsage ? (exactUsage.thinking_tokens || 0) : 0;
+    // agy 的用量是会话累计值，减去同一会话上一轮的累计才是这一轮
+    const sessionTotals = agyTotals(exactUsage);
+    const turn = sessionTotals ? agyTurnUsage(sessionTotals, previousAgyTotals(group, agent.id, detectedConvId)) : null;
+    const inputTokens = turn ? turn.inputTokens : null;
+    const cachedTokens = turn ? turn.cachedTokens : 0;
+    const thinkingTokens = turn ? turn.thinkingTokens : 0;
     if (thinkingTokens > 0) {
       privateToolCalls.push({
         type: '内部思考链',
@@ -1184,11 +1190,12 @@ async function invokeGeminiCli({ group, agent, agentState, model, effort, prompt
       usage: {
         inputTokens,
         cachedTokens,
-        outputTokens: exactUsage?.output_tokens ?? null,
+        outputTokens: turn ? turn.outputTokens : null,
         privateToolTokens: toolTokensSum,
-        billableOutputTokens: exactUsage?.output_tokens == null ? null : exactUsage.output_tokens + thinkingTokens,
-        measurement: exactUsage ? 'exact' : 'unknown', contextTokens: null,
-        cacheKnown: Boolean(exactUsage),
+        billableOutputTokens: turn ? turn.outputTokens + thinkingTokens : null,
+        measurement: turn ? 'exact' : 'unknown', contextTokens: null,
+        cacheKnown: Boolean(turn),
+        ...(sessionTotals ? { sessionTotals } : {}),
         privateToolCalls
       }
     };
@@ -1918,8 +1925,8 @@ async function invokeCustomApi({ group, agent, agentState, model, effort, prompt
   // 本轮先用草稿；失败时保留已执行工具及完整配对的结果，防止下轮重复副作用。
   const turnMsgs = [{ role: 'user', content: userContent }];
   let useTools = notionOn;
-  // 改 Notion 一次要读好几页再分批写，6 轮常常不够
-  const MAX_TOOL_ROUNDS = canWriteNotion ? 15 : 6;
+  // 改 Notion 要读好几页再分批写；只读的讨论也常要翻十几页设定（2026-11-20 Qwen 6 轮不够），统一 15 轮
+  const MAX_TOOL_ROUNDS = 15;
   const toolLimitNote = `\n\n【系统提示】这一轮工具调用次数已用完（上限 ${MAX_TOOL_ROUNDS} 轮），不能再调用工具。请如实列出已做完和没做完的事，说明是次数用完才停下，用户回复「继续」就能接着做。`;
   let promptTokens = 0, cachedTokens = 0, reasoningTokens = 0, rawCompletion = 0;
   let receiptCount = 0, missingReceipts = false;
@@ -1980,10 +1987,10 @@ async function invokeCustomApi({ group, agent, agentState, model, effort, prompt
     }
   };
 
-  const callModel = async (round, withTools) => {
+  const callModel = async (round, withTools, extraNote = '') => {
     const history = [...agentState.apiHistory, ...turnMsgs];
     const lastRound = round === MAX_TOOL_ROUNDS;
-    const systemText = withTools && lastRound ? sysMsg + toolLimitNote : sysMsg;
+    const systemText = (withTools && lastRound ? sysMsg + toolLimitNote : sysMsg) + extraNote;
     if (withTools && isOpenAiOfficial && isReasoningModel) {
       const body = {
         model: chosenModel,
@@ -2033,10 +2040,13 @@ async function invokeCustomApi({ group, agent, agentState, model, effort, prompt
   };
 
   try {
+  let textCallNote = '';
+  // 模型把工具调用写进正文的几种常见格式
+  const looksLikeTextToolCall = text => /<invoke\s+name=|<\/?tool_call>|<function_calls>|<\|tool_call/i.test(String(text || ''));
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
     signal?.throwIfAborted();
     contextTokens = null; // A failed later request must not reuse an older context snapshot.
-    const r = await callModel(round, useTools);
+    const r = await callModel(round, useTools, textCallNote);
     if (r.error) {
       // 有的模型不支持工具调用：去掉工具重试一次（链接预读的内容还在）
       if (useTools && r.error.status === 400 && /tool|function/i.test(r.error.text) && !turnMsgs.some(m => m.role === 'tool')) {
@@ -2073,6 +2083,18 @@ async function invokeCustomApi({ group, agent, agentState, model, effort, prompt
         privateToolCalls.push({ type: 'Notion 工具', summary: t.summary, tokens: estimateTokens(text) });
       }
       continue;
+    }
+    // 有的模型（如 Qwen）工具次数用完后把想调的工具写成文字 <invoke name=…>：提醒一次重答，还这样就不把这堆标签当回答
+    if (useTools && !r.calls.length && looksLikeTextToolCall(r.content)) {
+      if (!textCallNote) {
+        textCallNote = round === MAX_TOOL_ROUNDS
+          ? '\n\n【系统提示】你上一次把工具调用写成了文字。工具次数已用完，不能再调用，也不要再写 <invoke> 之类的标签，直接根据已经读到的内容回答。'
+          : '\n\n【系统提示】你上一次把工具调用写成了文字。要调用工具请用正式的工具调用，不要在正文里写 <invoke> 之类的标签。';
+        privateToolCalls.push({ type: 'Notion 工具', summary: '模型把工具调用写成了文字，已提醒它重答', tokens: 0 });
+        round--;
+        continue;
+      }
+      r.content = `（${agent.handle} 把工具调用写成了文字，没给出正式回答，回复「继续」能让它接着查。）`;
     }
     rawReply = r.content || '';
     // MiniMax 等把思考过程用 <think>…</think> 夹在正文前：群里只显示正文，个人历史保留原样

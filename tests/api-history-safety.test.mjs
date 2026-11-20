@@ -85,3 +85,21 @@ test('prefetch marker remains consistent with history after later tool/API failu
   assert.deepEqual(plain(f.agentState.notionPrefetched),[id]);
   assert.match(f.agentState.apiHistory[0].content,/read-only mock page/);
 });
+
+test('模型把工具调用写成文字时提醒一次重答', async()=>{
+  const textCall={ok:true,status:200,text:JSON.stringify({choices:[{message:{content:'<invoke name="notion_fetch">\n<parameter name="id">abc</parameter>'}}]})};
+  const f=fixture({reply:n=>n===1?textCall:finalReply(false)});
+  const out=await f.run('读一下');
+  assert.equal(out.reply,'finished');
+  assert.equal(f.requests.length,2);
+  assert.match(f.requests[1].body.messages[0].content,/写成了文字/);
+});
+
+test('提醒后还写成文字就不把标签当回答', async()=>{
+  const textCall={ok:true,status:200,text:JSON.stringify({choices:[{message:{content:'<invoke name="notion_search">'}}]})};
+  const f=fixture({reply:()=>textCall});
+  const out=await f.run('读一下');
+  assert.equal(f.requests.length,2);
+  assert.match(out.reply,/写成了文字/);
+  assert.doesNotMatch(out.reply,/<invoke/);
+});

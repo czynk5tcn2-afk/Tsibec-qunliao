@@ -71,6 +71,26 @@ export function previousUsage(group, agentId, sessionId) {
   return last?.usage || {};
 }
 
+// agy 报的用量是整段会话累计的（input_tokens 还不含缓存命中），按会话减去上一轮的累计才是这一轮
+export function agyTotals(raw) {
+  if (!raw || raw.input_tokens == null) return null;
+  const cached = raw.cache_read_tokens || 0;
+  return { source: 'agy', input: raw.input_tokens + cached, cached, output: raw.output_tokens || 0, thinking: raw.thinking_tokens || 0 };
+}
+
+export function previousAgyTotals(group, agentId, sessionId) {
+  if (!sessionId) return null;
+  return usageRecords(group).filter(r => r.agentId === agentId && r.sessionId === sessionId
+    && r.usage?.sessionTotals?.source === 'agy').at(-1)?.usage.sessionTotals || null;
+}
+
+export function agyTurnUsage(totals, before) {
+  const keys = ['input', 'cached', 'output', 'thinking'];
+  const base = before && keys.every(k => totals[k] >= (before[k] || 0)) ? before : {};
+  const d = Object.fromEntries(keys.map(k => [k, totals[k] - (base[k] || 0)]));
+  return { inputTokens: d.input, cachedTokens: d.cached, outputTokens: d.output, thinkingTokens: d.thinking };
+}
+
 export function codexUsage(total, before, replyTokens, toolTokens, snapshot) {
   const delta = snapshot?.delta || tokenDelta(total, before);
   return {

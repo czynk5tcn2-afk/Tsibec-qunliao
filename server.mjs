@@ -2,8 +2,10 @@ import { recoverApiTurn } from './api-turn-recovery.mjs';
 import { parseAgyModels } from './agy-models.mjs';
 import { watchAgyLog } from './agy-log-watch.mjs';
 import { recoverTruncatedReply } from './agy-transcript.mjs';
-import { readBoundedJson, batchAgentSettings, createStaleCache } from './request-utils.mjs';
+import { readBoundedJson, batchAgentSettings, createStaleCache, swapAgentProvider } from './request-utils.mjs';
 import { validLocalRequest, publicPayload, liveGroupPayload, suppliedSecret } from './http-boundary.mjs';
+import { loadRemoteConfig, isRemoteRequest, remoteRouteAllowed, remoteMutationOk, hasSession, sessionCookie, createLoginGuard, LOGIN_PAGE } from './remote-access.mjs';
+import { createMobileApi } from './mobile-api.mjs';
 import { beginConnectorDiagnostics } from './claude-connector-diagnostics.mjs';
 import { createPublicProgress, earlierPublicProgress } from './public-progress.mjs';
 import { effectiveEffort } from './frontend-next/src/model-capabilities.mjs';
@@ -248,6 +250,8 @@ function calculateCostUsd(model = '', usage = {}) {
 // Load Antigravity (agy) models dynamically from cache or `agy models` CLI output
 function loadAgyModels(forceRefresh = false) {
   const defaultAgyBase = [
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
     'gemini-4-argon',
     'gemini-3.8-flash',
     'claude-opus-5-5',
@@ -366,7 +370,7 @@ function createDefaultAgents() {
       color: '#10a37f',
       defaultModel: 'gpt-6.2-astra',
       defaultEffort: 'xhigh',
-      models: ['gpt-6-astra', 'gpt-6.1-sol', ...codexModels.filter(x => x !== 'gpt-6-astra' && x !== 'gpt-6.1-sol')],
+      models: codexModels.length ? codexModels : ['gpt-6.2-astra'],
       efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
       systemPrompt: '你是群聊中的 @ChatGPT。请直接用中文简洁、自然地回答，不要带编程助手套话。'
     },
@@ -398,9 +402,8 @@ function createDefaultAgents() {
       color: '#d97757',
       defaultModel: 'claude-opus-5-5',
       defaultEffort: 'xhigh',
-      models: byVendor.Anthropic?.length
-        ? ['claude-opus-5-5', 'claude-sonnet-5-5', ...byVendor.Anthropic.filter(x => x !== 'claude-opus-5-5' && x !== 'claude-sonnet-5-5')]
-        : ['claude-opus-5-5', 'claude-sonnet-5-5'],
+      models: byVendor.Anthropic?.length ? byVendor.Anthropic : ['claude-opus-5-5', 'claude-sonnet-5-5'],
+      // 各型号实际档位由 model-capabilities.mjs 的 claudeEfforts 按型号判断，这里只是兜底
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
       systemPrompt: '你是群聊中的 @Claude。请直接用中文简洁、自然地回答，不要带编程终端套话。'
     },
@@ -413,22 +416,15 @@ function createDefaultAgents() {
       cleanPrompt: true,
       avatar: 'M',
       color: '#6366f1',
-      defaultModel: 'gemini-4-hydrogen',
+      defaultModel: 'gemini-4-neon',
       defaultEffort: 'high',
       models: mergedGeminiAndAgy,
+      // 兜底档位：agy 没报档位的型号用这个；各型号实际档位存在 modelEfforts（「拉取模型」和启动时读 `agy models`）
       efforts: ['low', 'medium', 'high'],
       systemPrompt: '你是群聊中的 @Gemini。请直接用中文简洁、自然地回答，不要带终端编程套话。'
     }
   ];
 }
-
-const DEFAULT_PRESETS = [
-  { id: 'p1', label: '⚡ @ChatGPT · 6-astra · xhigh', agentId: 'chatgpt', model: 'gpt-6-astra', effort: 'xhigh' },
-  { id: 'p2', label: '🔥 @ChatGPT · 6.1-sol · xhigh', agentId: 'chatgpt', model: 'gpt-6.1-sol', effort: 'xhigh' },
-  { id: 'p3', label: '🔑 @ChatGPT-API · 6-astra', agentId: 'chatgpt-api', model: 'gpt-6-astra', effort: 'xhigh' },
-  { id: 'p4', label: '🧠 @Claude · Opus 5.5 · xhigh', agentId: 'claude', model: 'claude-opus-5-5', effort: 'xhigh' },
-  { id: 'p5', label: '✨ @Gemini · 4 Argon · high', agentId: 'gemini', model: 'gemini-4-argon', effort: 'high' }
-];
 
 // Keep the per-group CLI cwd path so existing Claude session logs remain resumable.
 function ensureGroupFilesDir(groupId) {
@@ -469,6 +465,13 @@ function groupAgents(group) {
   return roster.map(agent => ({ ...agent, reservedHandles }));
 }
 
+// 用户定的默认型号还没上线时先用替身，上线后（模型列表里出现）自动换回（2026-11-23）
+const WANTED_DEFAULTS = { 'chatgpt-api': { wanted: 'gpt-6.2-astra', standIn: 'gpt-6-astra' } };
+function followWantedDefault(agent) {
+  const rule = WANTED_DEFAULTS[agent?.id];
+  if (rule && agent.defaultModel === rule.standIn && modelIds(agent.models).includes(rule.wanted)) agent.defaultModel = rule.wanted;
+}
+
 // Sync built-in agents' model lists with the dynamic catalog on every load/refresh
 function syncAgentsWithDynamicCatalog(s) {
   const defaults = createDefaultAgents();
@@ -494,18 +497,19 @@ function syncAgentsWithDynamicCatalog(s) {
       if (!existing.defaultModel || !existing.models.includes(existing.defaultModel)) {
         existing.defaultModel = selectModel(existing, def.defaultModel);
       }
-      // 2026-11-18 用户定的默认：GPT 用 6.2 Astra，Gemini 用 Hydrogen（只迁一次，之后用户自己改的不覆盖）
-      const wanted = { chatgpt: 'gpt-6.2-astra', 'chatgpt-api': 'gpt-6.2-astra', gemini: 'gemini-4-hydrogen' }[def.id];
+      // 用户定的默认（只迁一次，之后用户自己改的不覆盖）：2026-11-18 GPT 用 6.2 Astra；2026-11-23 Gemini 用 Neon
+      const wanted = { chatgpt: 'gpt-6.2-astra', 'chatgpt-api': 'gpt-6.2-astra' }[def.id];
       if (wanted && (s.modelDefaultsRev || 0) < 2 && existing.models.includes(wanted)) existing.defaultModel = wanted;
+      // ChatGPT-API 暂用 6 Astra（接口还没有 6.2）；拉取模型后出现 6.2 Astra 就自动换成用户定的默认
+      if (def.id === 'chatgpt-api') followWantedDefault(existing);
+      if (def.id === 'gemini' && (s.modelDefaultsRev || 0) < 3 && existing.models.includes('gemini-4-neon')) existing.defaultModel = 'gemini-4-neon';
     }
   }
-  s.modelDefaultsRev = 2;
+  s.modelDefaultsRev = 3;
+  delete s.presets; // 早期快捷按钮，前端已改用 promptPresets
 
   for (const g of s.groups || []) {
     ensureGroupFilesDir(g.id);
-    if (g.agentStates?.claude?.lastModel === 'claude-opus-4-6') g.agentStates.claude.lastModel = 'claude-opus-5-5';
-    if (g.agentStates?.['chatgpt-api']?.lastModel === 'gpt-4.1') g.agentStates['chatgpt-api'].lastModel = 'gpt-6-astra';
-    if (g.agentStates?.gemini?.lastModel === 'gemini-2.5-pro') g.agentStates.gemini.lastModel = 'gemini-4-argon';
   }
 }
 
@@ -537,7 +541,6 @@ function loadState() {
   const initialGroup = createInitialGroup('多 AI 核心策划群');
   const initialState = {
     agents: createDefaultAgents(),
-    presets: DEFAULT_PRESETS,
     groups: [initialGroup],
     activeGroupId: initialGroup.id
   };
@@ -857,7 +860,7 @@ async function invokeCodexCli({ group, agent, agentState, model, effort, promptT
     '--skip-git-repo-check',
     // 每条回复都是新进程，默认每次启动都会预取几十 MB 的插件目录，手机热点扛不住
     '-c', 'features.plugin_discovery_prefetch=false',
-    '-m', model || agent.defaultModel || 'gpt-6-astra',
+    '-m', model || agent.defaultModel || modelIds(agent.models)[0],
     '--json',
     '-o', tmpOutFile,
     '-'
@@ -968,7 +971,7 @@ async function invokeClaudeCli({ group, agent, agentState, model, effort, prompt
   const args = [
     '-p',
     '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--model', model || agent.defaultModel || 'claude-opus-5-5',
+    '--model', model || agent.defaultModel || modelIds(agent.models)[0],
     '--permission-mode', 'acceptEdits',
     // 每次 -p 都是新进程，刘海里点「总是允许」不会留到下一条；Notion 只读工具在这里直接放行
     '--allowedTools', CLAUDE_NOTION_READ_TOOLS.join(','),
@@ -1089,8 +1092,9 @@ async function invokeGeminiCli({ group, agent, agentState, model, effort, prompt
     ? `${buildCleanSystemInstructions(group, agent)}\n\n${promptText}`
     : promptText;
 
-  const chosenModel = model || agent.defaultModel || 'gemini-4-argon';
-  const chosenEffort = ['low', 'medium', 'high'].includes(effort) ? effort : 'high';
+  const chosenModel = model || agent.defaultModel || modelIds(agent.models)[0];
+  // 档位已由 effectiveEffort 按型号筛过（agy 1.5.14 收 low|medium|high|xhigh|max），这里只挡非法值
+  const chosenEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? effort : 'high';
 
   // Primary path: Gemini.app 自带的 agy（Antigravity CLI），找不到再退回单独装的 gemini 命令行
   if (fs.existsSync(CLI_PATHS.agy)) {
@@ -1920,7 +1924,7 @@ async function invokeCustomApi({ group, agent, agentState, model, effort, prompt
 
   const baseUrl = agent.baseUrl.replace(/\/+$/, '');
   const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
-  const chosenModel = model || agent.defaultModel || 'gpt-6-astra';
+  const chosenModel = model || agent.defaultModel || modelIds(agent.models)[0];
 
   // 本轮先用草稿；失败时保留已执行工具及完整配对的结果，防止下轮重复副作用。
   const turnMsgs = [{ role: 'user', content: userContent }];
@@ -2693,6 +2697,11 @@ function launchTerminalLogin(cliType) {
     openWindowsTerminal(bin, loginArgs, CHILD_ENV);
     return;
   }
+  // 用 Gemini.app 里的 agy 时，登录在 Gemini.app 里做，不开独立版 gemini
+  if (cliType === 'gemini' && CLI_PATHS.agy) {
+    execFileSync('open', ['-a', 'Gemini']);
+    return;
+  }
   let cmd = '';
   if (cliType === 'claude') {
     cmd = `PATH="/usr/local/bin:/opt/homebrew/bin:$PATH" '${CLI_PATHS.claude}' auth login`;
@@ -2734,6 +2743,7 @@ async function refreshSavedModels(agentId) {
   const discovery = { source: result.source, sourceUrl: result.sourceUrl, refreshedAt: result.refreshedAt, sourceUpdatedAt: result.sourceUpdatedAt, cacheUpdatedAt: result.cacheUpdatedAt, cacheClientVersion: result.cacheClientVersion, cli: result.cli, discoveredCount: result.models.length };
   const next = { ...current, models, modelEfforts: { ...current.modelEfforts, ...result.modelEfforts }, modelDiscovery: discovery };
   next.defaultModel = selectModel(next, next.defaultModel);
+  followWantedDefault(next);
   saveState({ ...state, agents: state.agents.map(a => a.id === current.id ? next : a) });
   state.agents[index] = next;
   return { ...result, persisted: true, addedCount: models.length - modelIds(current.models).length, modelCatalog: { agentId, models, modelEfforts: next.modelEfforts, discovery } };
@@ -2782,11 +2792,37 @@ function serveStaticFile(res, rootDir, rawRelPath, { cacheControl } = {}) {
   return true;
 }
 
+// 手机远程访问配置：data/remote-access.json，最多 5 秒重读一次，改了不用重启服务
+let remoteCfgCache = { at: 0, cfg: null };
+function remoteConfig() {
+  if (Date.now() - remoteCfgCache.at > 5000) remoteCfgCache = { at: Date.now(), cfg: loadRemoteConfig(path.join(DATA_DIR, 'remote-access.json')) };
+  return remoteCfgCache.cfg;
+}
+const loginGuard = createLoginGuard();
+const handleMobile = createMobileApi({ getState: () => state, groupAgents, publicLive, sendJson });
+
 const server = http.createServer(async (req, res) => {
   try {
-    if (!validLocalRequest(req)) return sendJson(res, 403, { error: '仅允许本机同源 JSON 请求' });
+    const remoteCfg = remoteConfig();
+    const remote = isRemoteRequest(req, remoteCfg);
+    if (remote) {
+      const remotePath = new URL(req.url, 'http://remote.invalid').pathname;
+      if (!remoteRouteAllowed(req.method, remotePath) || !remoteMutationOk(req, remoteCfg)) return sendJson(res, 403, { error: '手机远程只开放看群、换群和发消息' });
+      if (req.method === 'POST' && remotePath === '/api/m/login') {
+        const result = loginGuard.check(remoteCfg, (await readJsonBody(req))?.key);
+        if (!result.ok) return sendJson(res, result.status, { error: result.error });
+        res.setHeader('Set-Cookie', sessionCookie(remoteCfg));
+        return sendJson(res, 200, { ok: true });
+      }
+      if (!hasSession(req, remoteCfg)) {
+        if (remotePath.startsWith('/api/')) return sendJson(res, 401, { error: '登录过期了，重新输一次密钥' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(LOGIN_PAGE);
+      }
+    } else if (!validLocalRequest(req)) return sendJson(res, 403, { error: '仅允许本机同源 JSON 请求' });
     const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
     const pathname = url.pathname;
+    if (pathname.startsWith('/api/m/') && handleMobile(req, res, url)) return;
     if (storageFailure && req.method !== 'GET') return sendJson(res, 503, { error: storageFailure.message });
     if (TEST_MODE && ['/api/chat/send', '/api/notion/undo', '/api/settings/notion', '/api/agents/fetch-models', '/api/agents/refresh-models', '/api/cli-login'].includes(pathname)) return sendJson(res, 403, { error: '测试模式禁止外部调用' });
 
@@ -3124,7 +3160,7 @@ const server = http.createServer(async (req, res) => {
       const baseUrl = (body.baseUrl ?? 'https://api.openai.com/v1').trim();
       if (!baseUrl || !validHttpUrl(baseUrl)) return sendJson(res, 400, { error: '接口地址格式无效' });
 
-      const modelsList = body.models !== undefined ? modelIds(body.models) : body.model !== undefined ? modelIds([body.model]) : ['gpt-4.1'];
+      const modelsList = body.models !== undefined ? modelIds(body.models) : body.model !== undefined ? modelIds([body.model]) : [];
       if (!modelsList.length) return sendJson(res, 400, { error: '每个通道至少保留一个模型' });
 
       let id = 'api_' + handle.toLowerCase().replace(/[^a-z0-9]/g, '_') + '_' + Date.now().toString(36).slice(-3);
@@ -3150,6 +3186,28 @@ const server = http.createServer(async (req, res) => {
       saveState({ ...state, agents: nextAgents });
       state.agents = nextAgents;
       return sendJson(res, 200, { ok: true, agent: newAgent, agents: state.agents });
+    }
+
+    // 换接入：官方 ⇄ 百炼这类备用接入整套互换；各群里这个通道记的档位改成新的默认模型
+    if (req.method === 'POST' && pathname === '/api/agents/swap-provider') {
+      const { id } = await readJsonBody(req);
+      const index = state.agents.findIndex(a => a.id === id);
+      if (index < 0) return sendJson(res, 404, { error: '通道不存在' });
+      if (state.groups.some(g => liveRuns.get(g.id)?.running)) return sendJson(res, 409, { error: '还有 AI 在回复，等说完再换' });
+      let swapped;
+      try { swapped = swapAgentProvider(state.agents[index]); }
+      catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+      const nextAgents = state.agents.map((a, i) => i === index ? swapped : a);
+      const nextGroups = state.groups.map(g => {
+        const st = g.agentStates?.[id];
+        if (!st?.lastModel) return g;
+        return { ...g, agentStates: { ...g.agentStates, [id]: { ...st, lastModel: swapped.defaultModel } } };
+      });
+      saveState({ ...state, agents: nextAgents, groups: nextGroups });
+      state.agents = nextAgents;
+      // 存盘成功后原地改，别处拿着的群对象不失效
+      for (const g of state.groups) if (g.agentStates?.[id]?.lastModel) g.agentStates[id].lastModel = swapped.defaultModel;
+      return sendJson(res, 200, { ok: true, message: `@${swapped.handle} 改走${swapped.providerLabel || '另一套接入'}了`, agents: state.agents });
     }
 
     // Batch update agents config (from the unified API & Prompt Purification modal)
@@ -3254,7 +3312,8 @@ const server = http.createServer(async (req, res) => {
 
     // 7. Send Message & Dispatch to @Mentioned AI(s)
     if (req.method === 'POST' && pathname === '/api/chat/send') {
-      const { groupId, content, selectedAgentIds, modelOverrides, effortOverrides, replyToSeq, attachments: rawAttachments } = await readJsonBody(req);
+      const { groupId, content, selectedAgentIds, modelOverrides, effortOverrides, replyToSeq, attachments: bodyAttachments } = await readJsonBody(req);
+      const rawAttachments = remote ? undefined : bodyAttachments; // 手机远程不收附件
       const grp = state.groups.find(g => g.id === (groupId || state.activeGroupId));
       if (!grp) return sendJson(res, 404, { error: '群聊不存在' });
 
@@ -3459,6 +3518,12 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
+    // 手机页：外网打开根路径就是手机页；本机用 /m 预览
+    if (req.method === 'GET' && (pathname === '/m' || (remote && (pathname === '/' || pathname === '/index.html')))) {
+      if (serveStaticFile(res, path.join(__dirname, 'public-next'), 'mobile.html', { cacheControl: 'no-cache' })) return;
+      return sendJson(res, 404, { error: '手机页还没构建，请先构建 frontend-next' });
+    }
+
     // Serve built React UI (`public-next/`) as default entry
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
       if (serveStaticFile(res, path.join(__dirname, 'public-next'), 'index.html', { cacheControl: 'no-cache' })) return;
@@ -3479,4 +3544,10 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[multi-ai-group] 多 AI 群聊工作台已启动: http://127.0.0.1:${PORT}`);
+  // agy 会随 Gemini.app 自动更新、加型号和档位，启动后在后台读一次 `agy models`，失败就沿用存档里的
+  if (!TEST_MODE && CLI_PATHS.agy) {
+    setTimeout(() => refreshSavedModels('gemini')
+      .then(r => console.log(`[agy] 型号与档位已刷新：${r.models.length} 个型号`))
+      .catch(e => console.error('[agy] 启动时刷新型号失败：', e.message)), 3000);
+  }
 });

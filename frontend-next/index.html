@@ -2,7 +2,7 @@
   (() => {
     let mode = 'system';
     try {
-      const prefix = new URLSearchParams(location.search).has('demo') ? 'multi-ai-next:demo:v1:' : 'multi-ai-next:v1:';
+      const prefix = document.documentElement.dataset.demoOnly || new URLSearchParams(location.search).has('demo') ? 'multi-ai-next:demo:v1:' : 'multi-ai-next:v1:';
       const saved = JSON.parse(localStorage.getItem(prefix + 'themeMode') || 'null');
       const legacy = JSON.parse(localStorage.getItem(prefix + 'theme') || 'null');
       mode = ['system', 'light', 'dark'].includes(saved) ? saved : ['light', 'dark'].includes(legacy) ? legacy : 'system';

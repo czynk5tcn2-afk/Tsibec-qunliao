@@ -27,6 +27,7 @@ export function SettingsDialog({ boot, load, notify, ask, onModelsUpdated, onClo
   const [refreshState, setRefreshState] = useState<Record<string, Any>>({});
   // 设置是置顶弹窗，主页面的提示条会被挡住，结果要在弹窗里自己显示
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [swapping, setSwapping] = useState(false); // 换接入是来回切换，连点两下会切回去
 
   useEffect(() => {
     const d = ref.current;
@@ -111,7 +112,7 @@ export function SettingsDialog({ boot, load, notify, ask, onModelsUpdated, onClo
       <button key={a.id} type="button" className={`set-ch ${a.id === activeId ? 'on' : ''}`} style={{ '--who': whoColor(a) } as React.CSSProperties}
         onClick={() => { setActiveId(a.id); setShowOlder(false); setNewModel(''); }}>
         <Face agent={a} size={30} />
-        <span className="set-ch-text"><b>{a.handle}</b><small>{a.defaultModel || toList(a.models)[0] || '没有模型'}</small></span>
+        <span className="set-ch-text"><b>{a.handle}</b><small>{a.providerLabel && a.altProvider ? `走${a.providerLabel} · ` : ''}{a.defaultModel || toList(a.models)[0] || '没有模型'}</small></span>
         <span className={`set-st ${st.ok ? '' : 'warn'}`}>{st.text}</span>
       </button>
     );
@@ -176,7 +177,7 @@ export function SettingsDialog({ boot, load, notify, ask, onModelsUpdated, onClo
           <Face agent={a} size={40} />
           <div className="grow">
             <b className="set-title">{a.handle}</b>
-            <div className={`set-st ${st.ok ? '' : 'warn'}`}>{a.type === 'custom-api' ? 'API 通道' : '本机订阅'}，{st.text}</div>
+            <div className={`set-st ${st.ok ? '' : 'warn'}`}>{a.type === 'custom-api' ? `API 通道${a.providerLabel && a.altProvider ? `（走${a.providerLabel}）` : ''}` : '本机订阅'}，{st.text}</div>
           </div>
         </div>
 
@@ -204,6 +205,19 @@ export function SettingsDialog({ boot, load, notify, ask, onModelsUpdated, onClo
               <span className="set-label">密钥</span>
               <input type="password" autoComplete="off" value={a.apiKey || ''} placeholder={a.apiKeySet ? '已填，留空不改' : 'sk-…'} onChange={(e) => edit('apiKey', e.target.value)} />
             </label>
+            {a.altProvider && (
+              <div className="set-field">
+                <span className="set-label">接入{a.providerLabel ? <small>现在走{a.providerLabel}</small> : null}</span>
+                <div className="row gap-2">
+                  <p className="set-note grow">另存了一套{a.altProvider.providerLabel ? `「${a.altProvider.providerLabel}」` : ''}的地址、密钥和模型，@名字和群里的会话不变。</p>
+                  <button type="button" className="btn btn-secondary btn-xs" disabled={swapping} onClick={async () => {
+                    if (changes.some((c: Any) => c.id === a.id)) return setMsg({ text: '这个通道还有改动没保存，先保存或撤销再换', bad: true });
+                    setSwapping(true);
+                    try { await run(() => api('/api/agents/swap-provider', { id: a.id })); } finally { setSwapping(false); }
+                  }}>{swapping ? '正在换…' : `换回${a.altProvider.providerLabel || '另一套'}`}</button>
+                </div>
+              </div>
+            )}
           </>
         )}
 

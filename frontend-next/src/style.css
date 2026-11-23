@@ -196,6 +196,12 @@ textarea { resize: vertical; line-height: 1.65; }
 .group-title-text { min-width: 0; font-size: 17px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .floor-count-pill { font-size: 12px; padding: 2px 8px; border-radius: 9px; background: var(--panel); color: var(--muted); flex-shrink: 0; }
 .group-trigger:hover .floor-count-pill, .group-trigger.is-open .floor-count-pill { background: var(--card); }
+.demo-only-bar { display: block; height: 30px; padding: 0 12px; font-size: 12.5px; line-height: 30px; color: var(--me-ink); background: var(--c-me); text-decoration: none; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.demo-only-bar + .app { height: calc(100dvh - 30px); }
+.demo-only-short { display: none; }
+@media (max-width: 560px) { .demo-only-long { display: none; } .demo-only-short { display: inline; } }
+.demo-only-bar b { margin-left: 6px; text-decoration: underline; text-underline-offset: 3px; }
+.demo-only-bar:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: -3px; }
 .demo-badge { font-style: normal; font-size: 12px; background: var(--c-me); color: var(--me-ink); padding: 2px 8px; border-radius: 9px; font-weight: 700; flex-shrink: 0; }
 .group-popover { top: calc(100% + 8px); left: 34px; width: 340px; padding: 12px; }
 .group-popover-list { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
@@ -406,6 +412,23 @@ body.is-resizing-input { cursor: ns-resize; user-select: none; }
 .add-ai .ui-select-trigger:hover, .add-ai .ui-select-trigger.is-open { border-color: var(--line-strong); color: var(--text); background: var(--panel); }
 .add-ai .ui-select-trigger > .ui-icon { display: none; }
 .add-ai .ui-select-trigger:active:not(:disabled) { transform: none; }
+/* 排队发送（2026-11-23）：发送键左边的独立按钮 + 输入框里的待发列表 */
+.queue-btn { height: 36px; padding: 0 13px; margin-left: 4px; display: inline-flex; align-items: center; border-radius: 18px; background: var(--panel); border: 1.5px solid var(--line-strong); box-shadow: 0 3px 0 var(--line-strong); color: var(--text); font-size: 13px; font-weight: 700; flex: none; transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.14s ease; }
+.queue-btn:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.queue-btn:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 0 0 var(--line-strong); }
+.queue-btn:disabled { color: var(--muted); box-shadow: none; border-color: var(--line); cursor: not-allowed; }
+.queue-bar { display: grid; gap: 4px; padding: 6px 6px 6px 10px; border-radius: 12px; background: var(--accent-soft); font-size: 12.5px; }
+.queue-bar.is-paused { background: var(--panel); outline: 1.5px dashed var(--line-strong); outline-offset: -1.5px; }
+.queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
+.queue-title { font-weight: 700; color: var(--accent); }
+.queue-bar.is-paused .queue-title { color: var(--text); }
+.queue-state { font-weight: 400; color: var(--text-secondary); margin-left: 4px; }
+.queue-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 132px; overflow-y: auto; }
+.queue-item { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.queue-num { flex: none; width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 9px; background: var(--panel); border: 1.5px solid var(--line-strong); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.queue-text { flex: 1; min-width: 0; padding: 2px 0; border: 0; background: none; text-align: left; font-family: var(--read); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.queue-text:hover { text-decoration: underline; text-underline-offset: 3px; }
+.queue-who { flex: none; color: var(--text-secondary); font-size: 11.5px; white-space: nowrap; }
 .send-btn { width: 42px; height: 36px; display: inline-grid; place-items: center; margin-left: 4px; border-radius: 18px; background: var(--accent); border: 1.5px solid var(--line-strong); box-shadow: 0 3px 0 var(--line-strong); color: #fff; flex: none; transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.14s ease; }
 .send-btn:hover:not(:disabled) { background: var(--accent-hover); }
 .send-btn:active:not(:disabled) { transform: translateY(3px); box-shadow: 0 0 0 var(--line-strong); }

@@ -68,3 +68,18 @@ export function createStaleCache(initial, loader, { ttl = 30000, now = Date.now 
   };
   return { get() { if (now() - updatedAt >= ttl) void refresh().catch(() => { updatedAt = now(); }); return value; }, refresh };
 }
+
+// 一个通道存两套接入（如官方 / 百炼），互换地址、密钥、模型和名字，@名字和群里的会话不变（2026-11-20 Kimi、GLM 官方额度用完改走百炼）
+const PROVIDER_FIELDS = ['name', 'baseUrl', 'apiKey', 'models', 'excludedModels', 'defaultModel', 'providerLabel'];
+export function swapAgentProvider(agent) {
+  const alt = agent?.altProvider;
+  if (!alt || !alt.baseUrl || !modelIds(alt.models).length) throw bad('这个通道没有备用接入');
+  const current = Object.fromEntries(PROVIDER_FIELDS.map(key => [key, structuredClone(agent[key])]));
+  const next = { ...agent };
+  for (const key of PROVIDER_FIELDS) {
+    if (alt[key] === undefined) delete next[key];
+    else next[key] = structuredClone(alt[key]);
+  }
+  next.altProvider = current;
+  return next;
+}

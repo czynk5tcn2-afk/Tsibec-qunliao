@@ -2,7 +2,7 @@
   (() => {
     let mode = 'system';
     try {
-      const prefix = new URLSearchParams(location.search).has('demo') ? 'multi-ai-next:demo:v1:' : 'multi-ai-next:v1:';
+      const prefix = document.documentElement.dataset.demoOnly || new URLSearchParams(location.search).has('demo') ? 'multi-ai-next:demo:v1:' : 'multi-ai-next:v1:';
       const saved = JSON.parse(localStorage.getItem(prefix + 'themeMode') || 'null');
       const legacy = JSON.parse(localStorage.getItem(prefix + 'theme') || 'null');
       mode = ['system', 'light', 'dark'].includes(saved) ? saved : ['light', 'dark'].includes(legacy) ? legacy : 'system';
@@ -11,6 +11,7 @@
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
   })();
-</script><style>html { background: #f1f2fb; } html[data-theme="dark"] { background: #15132a; }</style>  <script type="module" crossorigin src="/assets/index-B8V0HTlF.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-ojfqI8Er.css">
+</script><style>html { background: #f1f2fb; } html[data-theme="dark"] { background: #15132a; }</style>  <script type="module" crossorigin src="/assets/main-CQuoydQB.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/chat-convenience-0EtSYVpg.js">
+  <link rel="stylesheet" crossorigin href="/assets/main-CS37uvkG.css">
 </head><body><div id="root"></div></body></html>

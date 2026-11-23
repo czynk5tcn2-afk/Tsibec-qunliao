@@ -1,11 +1,11 @@
 const agents = [
-  ['gpt', 'ChatGPT', '#4d8873', ['gpt-6-astra', 'gpt-6-sol', 'o3-pro'], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']],
-  ['chatgpt-api', 'ChatGPT-API', '#4d8873', ['gpt-6-astra', 'gpt-6-sol'], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']],
+  ['gpt', 'ChatGPT', '#4d8873', ['gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-astra'], ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']],
+  ['chatgpt-api', 'ChatGPT-API', '#4d8873', ['gpt-6-astra', 'gpt-6.1-sol'], ['low', 'medium', 'high', 'xhigh', 'max']],
   ['claude', 'Claude', '#c78060', ['claude-opus-5-5', 'claude-sonnet-5-5'], ['low', 'medium', 'high', 'xhigh', 'max']],
-  ['gemini', 'Gemini', '#7284bd', ['gemini-4-argon', 'gemini-3.8-flash', 'claude-opus-5-5'], ['low', 'medium', 'high']],
-  ['deepseek', 'DeepSeek', '#5276ba', ['deepseek-chat', 'deepseek-reasoner'], ['low', 'medium', 'high']],
-  ['kimi', 'Kimi', '#6b7280', ['kimi-k2-5'], ['low', 'medium', 'high']],
-  ['qwen', 'Qwen', '#6366f1', ['qwen-max-latest'], ['low', 'medium', 'high']],
+  ['gemini', 'Gemini', '#7284bd', ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash'], ['low', 'medium', 'high', 'xhigh']],
+  ['deepseek', 'DeepSeek', '#5276ba', ['deepseek-v4.1-flash', 'deepseek-v4-pro'], ['low', 'medium', 'high']],
+  ['kimi', 'Kimi', '#6b7280', ['kimi-k3.1-pro', 'kimi-k3'], ['low', 'medium', 'high']],
+  ['qwen', 'Qwen', '#6366f1', ['qwen3.8-max', 'qwen3.8-flash'], ['low', 'medium', 'high']],
 ].map(([id, handle, color, models, efforts]) => ({
   id,
   handle,
@@ -70,7 +70,7 @@ const groups = [
         content:
           '我赞同这个方向。先把**草稿不会丢、切群不会串、读长回复不跳动**这三件事做好，再扩展协作能力。\n\n这条结论可以先放进「候选」，等你确认后再移到「已定」。',
         meta: {
-          model: 'gpt-6-astra',
+          model: 'gpt-6.2-astra',
           effort: 'high',
           costUsd: 0.021,
           unreadCount: 2,
@@ -104,11 +104,11 @@ const groups = [
 ];
 
 const vendorPresets = [
-  { vendor: 'DeepSeek', handle: 'DeepSeek', name: 'DeepSeek', color: '#5276ba', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat', 'deepseek-reasoner'] },
-  { vendor: 'Kimi', handle: 'Kimi', name: 'Kimi', color: '#6b7280', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k2-5'] },
-  { vendor: 'Qwen', handle: 'Qwen', name: 'Qwen', color: '#6366f1', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen-max-latest'] },
-  { vendor: 'GLM', handle: 'GLM', name: 'GLM', color: '#3b82f6', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', models: ['glm-5-plus'] },
-  { vendor: 'MiMo', handle: 'MiMo', name: '小米 MiMo', color: '#f97316', baseUrl: 'https://api.xiaomimimo.com/v1', models: ['mimo-v2-pro'] },
+  { vendor: 'DeepSeek', handle: 'DeepSeek', name: 'DeepSeek', color: '#5276ba', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-v4.1-flash', 'deepseek-v4-pro'] },
+  { vendor: 'Kimi', handle: 'Kimi', name: 'Kimi', color: '#6b7280', baseUrl: 'https://api.moonshot.cn/v1', models: ['kimi-k3.1-pro', 'kimi-k3'] },
+  { vendor: 'Qwen', handle: 'Qwen', name: 'Qwen', color: '#6366f1', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen3.8-max', 'qwen3.8-flash'] },
+  { vendor: 'GLM', handle: 'GLM', name: 'GLM', color: '#3b82f6', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', models: ['glm-5.3', 'glm-5.2'] },
+  { vendor: 'MiMo', handle: 'MiMo', name: '小米 MiMo', color: '#f97316', baseUrl: 'https://api.xiaomimimo.com/v1', models: ['mimo-v2.6-pro', 'mimo-v2.6-flash'] },
   { vendor: '豆包', handle: 'Doubao', name: '豆包方舟', color: '#0ea5e9', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', models: ['doubao-seed-2-1-pro-260628'] },
 ];
 
@@ -123,6 +123,10 @@ const state = {
   notify: { enabled: true, sound: false },
   notionWrite: { confirm: true },
 };
+
+// 演示里发消息后模拟「回复中」3 秒再出一条假回复，好看出排队、叫停这些回复中才有的东西
+const demoRuns = {};
+const demoLive = (id) => ({ running: Boolean(demoRuns[id]), ...(demoRuns[id] ? { mode: 'relay', relayTotal: 1, thinking: [] } : {}) });
 
 export async function request(path, b) {
   await new Promise((r) => setTimeout(r, 50));
@@ -148,7 +152,7 @@ export async function request(path, b) {
       ok: true,
       group: g,
       agents: groupAgents(g),
-      live: { running: false },
+      live: demoLive(g?.id),
       contextSummary: buildContextSummary(g),
     });
 
@@ -188,6 +192,25 @@ export async function request(path, b) {
       attachments: structuredClone(b.attachments || []),
       replyToSeq: b.replyToSeq,
     });
+    const grp = g;
+    clearTimeout(demoRuns[grp.id]);
+    demoRuns[grp.id] = setTimeout(() => {
+      delete demoRuns[grp.id];
+      grp.messages.push({
+        id: crypto.randomUUID(),
+        seq: grp.messages.length + 1,
+        role: 'assistant',
+        agentId: 'gemini',
+        createdAt: new Date().toISOString(),
+        content: `（演示回复）收到：${String(b.content || '').slice(0, 40)}`,
+        meta: { model: 'gemini-4-neon', effort: 'high', durationMs: 3000, costUsd: 0 },
+      });
+    }, 3000);
+    return response();
+  }
+  if (path === '/api/groups/stop') {
+    clearTimeout(demoRuns[id]);
+    delete demoRuns[id];
     return response();
   }
   if (path === '/api/groups/instances') {

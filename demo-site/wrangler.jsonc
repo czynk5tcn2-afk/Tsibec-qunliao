@@ -1,0 +1,7 @@
+// 群聊在线演示站：只有演示模式的纯静态网页（Workers 静态资源）
+// 更新：cd frontend-next && npm run build:demo，再在本文件夹 npx wrangler deploy（部署前先问用户）
+{
+  "name": "tsibec-qunliao-demo",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./dist", "not_found_handling": "single-page-application" }
+}

@@ -13,8 +13,22 @@ function apiEfforts(agent, model = '') {
   return ['low', 'medium', 'high'];
 }
 
+// Claude CLI 的 --effort 不会列出各型号支持哪些档，按 Anthropic 官方「Thinking & Effort」表（2026-11 版）：
+// 5 代及以后、Opus 4.7/4.8 到 max（含 xhigh）；4.6 没有 xhigh；Opus 4.5 只到 high；Sonnet/Haiku 4.5 及更早不支持档位。
+function claudeEfforts(model = '') {
+  const m = String(model || '').toLowerCase().match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/);
+  if (!m) return ['low', 'medium', 'high', 'xhigh', 'max']; // 认不出的新命名按最新一代处理
+  const [, family, major, minor = '0'] = m;
+  const v = Number(major) + Number(minor) / 10;
+  if (v >= 4.7) return ['low', 'medium', 'high', 'xhigh', 'max'];
+  if (v >= 4.6) return ['low', 'medium', 'high', 'max'];
+  if (v >= 4.5 && family === 'opus') return ['low', 'medium', 'high'];
+  return [];
+}
+
 export function supportedEfforts(agent, model) {
   if (agent?.type === 'custom-api') return apiEfforts(agent, model);
+  if (agent?.type === 'cli-claude' && !agent?.modelEfforts?.[model]) return claudeEfforts(model);
   const levels = agent?.modelEfforts?.[model] || agent?.efforts || effortLevels;
   return effortLevels.filter(level => levels.includes(level));
 }

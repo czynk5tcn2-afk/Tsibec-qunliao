@@ -1,4 +1,4 @@
-import { parseAgyModels } from './agy-models.mjs';
+import { parseAgyModels, parseAgyModelEfforts } from './agy-models.mjs';
 import { listCodexModels } from './codex-models.mjs';
 import fs from 'node:fs/promises';
 import { execFileCli as execFile } from './platform.mjs';
@@ -66,6 +66,7 @@ export async function refreshAgentModels({ agent, baseUrl, apiKey, codexCachePat
       });
     });
     models = parseAgyModels(output);
+    modelEfforts = parseAgyModelEfforts(output);
   } else throw Error('此通道不支持模型发现');
   models = [...new Set(models.filter(m => typeof m === 'string' && m.trim()).map(m => m.trim()))];
   if (!models.length) throw Error(`${source}未返回有效模型，原列表未更改`);

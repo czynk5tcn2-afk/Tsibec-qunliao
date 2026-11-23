@@ -1,4 +1,7 @@
-export const demoMode = new URLSearchParams(globalThis.location?.search || '').has('demo');
+// 在线演示站（npm run build:demo）打包时 __DEMO_ONLY__ 为 true：整站只有演示模式，不连本机服务
+// eslint-disable-next-line no-undef
+export const demoOnly = typeof __DEMO_ONLY__ !== 'undefined' && __DEMO_ONLY__ === true;
+export const demoMode = demoOnly || new URLSearchParams(globalThis.location?.search || '').has('demo');
 export const PREFIX = demoMode ? 'multi-ai-next:demo:v1:' : 'multi-ai-next:v1:';
 
 export function read(key, fallback) {

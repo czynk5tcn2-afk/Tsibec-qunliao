@@ -17,6 +17,7 @@ import {
   followScroll,
   draftKey,
   demoMode,
+  demoOnly,
 } from './core.mjs';
 import {
   Any,
@@ -41,6 +42,7 @@ import { GameWindow, useGameWindow } from './game-window';
 import { createGroupFlow } from './new-group.mjs';
 import { effortKey, resolveEffort, buildModelEffortOverrides } from './effort-core.mjs';
 import { createSendGate } from './game-window-core.mjs';
+import { normalizeQueues, queueOf, enqueue as enqueueItem, removeItem as removeQueued, setPaused as pauseQueue, nextToSend } from './send-queue.mjs';
 import { InputHeightGrip, MentionInput, MentionInputHandle } from './mention-input';
 import { useTheme } from './theme';
 import { AttachmentPickerHandle, ChatAttachmentPicker, AttachmentCards, normalizeChatAttachments } from './chat-attachments';
@@ -61,7 +63,8 @@ function App() {
   const [efforts, setEfforts] = useState<Any>(() => read('effortsByModel', {}));
   const [legacyEffort] = useState(() => read('effort', 'high'));
   const { themeMode, setThemeMode, resolvedTheme } = useTheme();
-  const [sidebar, setSidebar] = useState(true);
+  // 在线演示站多是手机扫码进来的，窄屏先收起侧栏
+  const [sidebar, setSidebar] = useState(() => !(demoOnly && globalThis.innerWidth < 760));
   const [panel, setPanel] = useState('');
   const [setupFor, setSetupFor] = useState<Any>(null); // 选了没接好的通道时弹出的接入小窗
   const recheck = useRecheck(setBoot);
@@ -80,6 +83,8 @@ function App() {
   const [toast, setToast] = useState('');
   const [offline, setOffline] = useState(false);
   const [sending, setSending] = useState(false);
+  const [queues, setQueues] = useState<Any>(() => normalizeQueues(read('sendQueues', {})));
+  const [queueTick, setQueueTick] = useState(0);
   const [newBelow, setNewBelow] = useState(false);
   const [dialog, setDialog] = useState<Any>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -108,6 +113,9 @@ function App() {
   const pendingMutations = useRef<Any>({});
   const revisions = useRef<Record<string, string>>({});
   const unread = useRef(0);
+  const queuesRef = useRef<Any>(queues);
+  const dispatching = useRef<Record<string, boolean>>({});
+  const fetchedLive = useRef<Record<string, boolean>>({});
 
   active.current = gid;
   bootref.current = boot;
@@ -346,6 +354,13 @@ function App() {
     }
   };
 
+  const saveQueues = (update: (q: Any) => Any) => {
+    queuesRef.current = update(queuesRef.current);
+    setQueues(queuesRef.current);
+    try { write('sendQueues', queuesRef.current); } catch { notify('浏览器存储不可用，排队的消息只在本页保留，关掉页面会丢。'); }
+  };
+  const queue = queueOf(queues, gid);
+
   const draft = getDraft(draftKey(gid));
   const attachmentDraft = getDraft('attachments:' + gid, '[]');
   const { attachments, attachmentError } = useMemo(() => {
@@ -427,6 +442,37 @@ function App() {
 
   const safe = (fn: () => Promise<Any>) => fn().catch((e) => notify(e.message));
 
+  // 自动发出排队的消息：哪一群这轮整个结束了，就发它队里的第一条；发出后服务端又进入回复中，等下一轮结束再发下一条
+  useEffect(() => {
+    if (!boot) return;
+    for (const id of Object.keys(queues)) {
+      if (!boot.state.groups.some((group: Any) => group.id === id)) { saveQueues((q: Any) => { const next = { ...q }; delete next[id]; return next; }); continue; }
+      const lv = cache[id]?.live;
+      if (!lv) {
+        if (!fetchedLive.current[id]) {
+          fetchedLive.current[id] = true;
+          api('/api/groups/live?groupId=' + encodeURIComponent(id)).then(r => merge(id, r)).catch(() => {});
+        }
+        continue;
+      }
+      if (pendingMutations.current[id]) continue;
+      const item = nextToSend(queues, id, lv, { offline, busy: dispatching.current[id] || (sending && id === gid) });
+      if (!item) continue;
+      dispatching.current[id] = true;
+      action('/api/chat/send', item.payload)
+        .then((sent: Any) => {
+          saveQueues((q: Any) => removeQueued(q, id, item.id));
+          if (sent?.unknownMentions?.length) notify(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`);
+          if (id === active.current) near.current = true;
+        })
+        .catch((e: Any) => {
+          saveQueues((q: Any) => pauseQueue(q, id, '发送失败'));
+          notify(`排队的消息没发出去：${e.message}。队列已暂停，点「继续」重试。`);
+        })
+        .finally(() => { dispatching.current[id] = false; setQueueTick(t => t + 1); });
+    }
+  }, [boot, cache, queues, offline, sending, queueTick]);
+
   const jump = (seq: number) => {
     near.current = false;
     setCollapsed(current => ({ ...current, [gid + ':' + seq]: false }));
@@ -437,43 +483,90 @@ function App() {
     });
   };
 
+  // 发送前的检查和请求体：直接发送、排队共用
+  const checkDraft = () => {
+    if (offline || (!draft.trim() && !attachments.length)) return false;
+    if (live.storageError) throw Error(live.storageError);
+    if (attachmentError) throw Error(attachmentError);
+    if (attachments.length && !boot?.capabilities?.chatAttachments) throw Error('当前服务尚未支持 Markdown 附件，请更新服务后再发送；文字和附件草稿已保留。');
+    return true;
+  };
+  const buildPayload = (id: string, text: string) => ({
+    groupId: id,
+    content: text,
+    attachments,
+    replyToSeq: reply[id] || undefined,
+    selectedAgentIds: [agent?.id],
+    ...buildModelEffortOverrides(agents, agent?.id, model, efforts, legacyEffort, read),
+  });
+  const confirmLarge = async (payload: Any, verb = '发送') => {
+    if (!boot?.capabilities?.promptPreview) return true;
+    const preview = await api('/api/chat/preview', payload);
+    if (!preview.large) return true;
+    if (game.win) game.back();
+    const details = preview.members.map((m: Any) => `@${m.handle} 约 ${m.tokens.toLocaleString()} tokens（补读 ${m.unreadCount} 层）`).join('；');
+    return Boolean(await ask(`向「${g?.name || '本群'}」${verb}长内容？`, `${details}。这是公开输入估算，不含个人会话历史及工具；可能超过所选模型窗口，每位 AI 会分别消耗额度。可以取消后拆分附件或将无关旧楼层设为对 AI 隐身。`, [], { confirmText: '继续' + verb }));
+  };
+  const clearComposer = (id: string, text: string) => {
+    if (getDraft(draftKey(id)) === text) saveDraft(draftKey(id), '');
+    if (getDraft('attachments:' + id, '[]') === attachmentDraft) saveDraft('attachments:' + id, '[]');
+    setReply((r: Any) => ({ ...r, [id]: undefined }));
+  };
+
   const send = () =>
     safe(async () => {
-      if (offline || (!draft.trim() && !attachments.length)) return;
-      if (live.storageError) throw Error(live.storageError);
-      if (attachmentError) throw Error(attachmentError);
-      if (attachments.length && !boot?.capabilities?.chatAttachments) throw Error('当前服务尚未支持 Markdown 附件，请更新服务后再发送；文字和附件草稿已保留。');
+      if (!checkDraft()) return;
       if (!sendGate.current.enter()) return;
       const id = gid;
       const text = draft;
       setSending(true);
       try {
-        const payload = {
-          groupId: id,
-          content: text,
-          attachments,
-          replyToSeq: reply[id] || undefined,
-          selectedAgentIds: [agent?.id],
-          ...buildModelEffortOverrides(agents, agent?.id, model, efforts, legacyEffort, read),
-        };
-        if (boot?.capabilities?.promptPreview) {
-          const preview = await api('/api/chat/preview', payload);
-          if (preview.large) {
-            if (game.win) game.back();
-            const details = preview.members.map((m: Any) => `@${m.handle} 约 ${m.tokens.toLocaleString()} tokens（补读 ${m.unreadCount} 层）`).join('；');
-            if (!(await ask(`向「${g?.name || '本群'}」发送长内容？`, `${details}。这是公开输入估算，不含个人会话历史及工具；可能超过所选模型窗口，每位 AI 会分别消耗额度。可以取消后拆分附件或将无关旧楼层设为对 AI 隐身。`, [], { confirmText: '继续发送' }))) return;
-          }
-        }
+        const payload = buildPayload(id, text);
+        if (!(await confirmLarge(payload))) return;
         const sent = await action('/api/chat/send', payload);
         if (sent?.unknownMentions?.length) notify(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`);
-        if (getDraft(draftKey(id)) === text) saveDraft(draftKey(id), '');
-        if (getDraft('attachments:' + id, '[]') === attachmentDraft) saveDraft('attachments:' + id, '[]');
-        setReply((r: Any) => ({ ...r, [id]: undefined }));
+        clearComposer(id, text);
         near.current = true;
       } finally {
         sendGate.current.leave();
         setSending(false);
       }
+    });
+
+  // 排队：AI 正在回复时先存进本群待发列表，这轮整个结束后自动按顺序发出；没在回复时等同发送
+  const queueMessage = () =>
+    safe(async () => {
+      if (!live.running) return send();
+      if (!checkDraft()) return;
+      const id = gid;
+      const text = draft;
+      const payload = buildPayload(id, text);
+      if (!(await confirmLarge(payload, '排队'))) return;
+      const effort = payload.effortOverrides?.[agent?.id];
+      saveQueues((q: Any) => enqueueItem(q, id, {
+        id: crypto.randomUUID(),
+        text,
+        payload,
+        label: `@${agent?.handle || '?'} · ${shortModel(model)}${effort ? ' · ' + shortEffort(effort) : ''}`,
+        createdAt: Date.now(),
+      }));
+      clearComposer(id, text);
+    });
+
+  const pullBack = (item: Any) => {
+    if (draft.trim() || attachments.length) return notify('输入框里还有内容，先发出或清空，再把排队的消息拉回来改。');
+    saveDraft(draftKey(gid), item.text);
+    saveAttachments(item.payload.attachments || []);
+    if (item.payload.replyToSeq) setReply((r: Any) => ({ ...r, [gid]: item.payload.replyToSeq }));
+    saveQueues((q: Any) => removeQueued(q, gid, item.id));
+    input.current?.focus();
+  };
+
+  // 叫停时队列一起暂停，免得刚停下又自动发出下一条
+  const stopRun = (immediate: boolean) =>
+    safe(async () => {
+      saveQueues((q: Any) => pauseQueue(q, gid, '已叫停'));
+      await action('/api/groups/stop', immediate ? { groupId: gid, immediate: true } : { groupId: gid });
     });
 
   const latestSeq = messages.length ? messages[messages.length - 1].seq : 0;
@@ -721,6 +814,11 @@ function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+      {demoOnly && (
+        <a className="demo-only-bar" href="https://github.com/czynk5tcn2-afk/Tsibec-qunliao" target="_blank" rel="noopener">
+          <span className="demo-only-long">这是在线演示，内容都是示例，不会发给任何 AI。</span><span className="demo-only-short">在线演示，内容是示例。</span><b>想自己用，去 GitHub 下载</b>
+        </a>
+      )}
       <div className="app">
         {/* 左侧栏专用于预设提示词；群管理在顶栏群名入口 */}
         {sidebar && (
@@ -1240,7 +1338,7 @@ function App() {
                       <button
                         type="button"
                         className="runbar-btn"
-                        onClick={() => safe(() => action('/api/groups/stop', { groupId: gid }))}
+                        onClick={() => stopRun(false)}
                       >
                         {live.mode === 'free' ? '这轮说完就停' : '停止接力'}
                       </button>
@@ -1248,7 +1346,7 @@ function App() {
                     <button
                       type="button"
                       className="runbar-btn stop"
-                      onClick={() => safe(() => action('/api/groups/stop', { groupId: gid, immediate: true }))}
+                      onClick={() => stopRun(true)}
                     >
                       立即叫停
                     </button>
@@ -1282,6 +1380,44 @@ function App() {
                     </div>
                   )}
 
+                  {queue.items.length > 0 && (
+                    <div className={'queue-bar' + (queue.paused ? ' is-paused' : '')} role="region" aria-label="排队待发">
+                      <div className="queue-head">
+                        <span className="queue-title">
+                          排队 {queue.items.length} 条
+                          <span className="queue-state">
+                            {queue.paused ? `· ${queue.paused}，暂停自动发送` : live.running ? '· 这轮结束后按顺序发出' : '· 即将发出'}
+                          </span>
+                        </span>
+                        {queue.paused && (
+                          <button type="button" className="btn btn-xs queue-resume" onClick={() => saveQueues((q: Any) => pauseQueue(q, gid, ''))}>
+                            继续
+                          </button>
+                        )}
+                      </div>
+                      <ol className="queue-list">
+                        {queue.items.map((item: Any, index: number) => (
+                          <li key={item.id} className="queue-item">
+                            <span className="queue-num">{index + 1}</span>
+                            <button type="button" className="queue-text" title="拉回输入框修改" onClick={() => pullBack(item)}>
+                              {item.text.trim() || `（${item.payload.attachments?.length || 0} 个附件）`}
+                            </button>
+                            <span className="queue-who">{item.label}</span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs icon-only"
+                              aria-label="删除这条排队"
+                              title="删除这条排队"
+                              onClick={() => saveQueues((q: Any) => removeQueued(q, gid, item.id))}
+                            >
+                              <Icon name="close" size={13} />
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
                   <MentionInput
                     key={gid}
                     ariaLabel="聊天草稿"
@@ -1290,9 +1426,10 @@ function App() {
                     onChange={(value) => saveDraft(draftKey(gid), value)}
                     agents={agents}
                     onSend={send}
+                    onQueue={queueMessage}
                     placeholder={
                       live.running
-                        ? '讨论进行中，可以插话，或 @ 指定下一位…'
+                        ? '讨论进行中，Enter 插话，⌘+Enter 排队到这轮结束后…'
                         : '写下你的想法，@ 多位 AI 按顺序接力…'
                     }
                   />
@@ -1504,6 +1641,15 @@ function App() {
 
                     <button
                       type="button"
+                      className="queue-btn"
+                      title={live.running ? '排队：这轮回复结束后再发（⌘+Enter）' : 'AI 回复时才能排队'}
+                      disabled={!live.running || sending || offline || !!live.storageError || (!draft.trim() && !attachments.length)}
+                      onClick={queueMessage}
+                    >
+                      排队
+                    </button>
+                    <button
+                      type="button"
                       className="send-btn"
                       aria-label={sending ? '发送中' : '发送'}
                       title="发送（Enter）；Shift+Enter 换行"
@@ -1609,7 +1755,7 @@ function App() {
           draft={draft} saveDraft={(value: string) => saveDraft(draftKey(gid), value)}
           attachments={attachments} saveAttachments={saveAttachments} notify={notify} manageInstance={manageInstance} createInstance={createInstance} creatingInstance={creatingInstance}
           send={send} sending={sending} offline={offline} live={live}
-          back={game.back} stop={() => safe(() => action('/api/groups/stop', { groupId: gid, immediate: true }))} toast={toast} replySeq={reply[gid]}
+          back={game.back} stop={() => stopRun(true)} toast={toast} replySeq={reply[gid]}
           cancelReply={() => setReply((r: Any) => ({ ...r, [gid]: undefined }))}
           onToast={() => {
             if (toastGroup) { setGid(toastGroup); setToastGroup(''); }

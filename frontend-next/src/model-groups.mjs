@@ -1,6 +1,6 @@
 // 把一个通道的模型列表分成「常用」和「更早的型号」，只用于界面排列，不改模型目录。
 // 两组都按版本号从新到旧排（新出的排最前），没有版本号的排最后。
-// 用户指定了常用型号的通道（2026-11-18）：只露出这些型号，加上同家族里比它们更新的新型号，其余折叠。
+// 用户指定了常用型号的通道（2026-11-18；Gemini 2026-11-23 加 Neon 并设为默认）：只露出这些型号，加上同家族里比它们更新的新型号，其余折叠。
 // 没指定的通道：同家族里大版本等于最高的算新；新的太多（超过 12 个）时只留离最高版本 0.2 以内的。
 // 默认型号和当前选中的型号总在常用一组。
 
@@ -8,7 +8,7 @@ export const PINNED_MODELS = {
   chatgpt: ['gpt-6.2-astra'],
   'chatgpt-api': ['gpt-6.2-astra'],
   claude: ['claude-opus-5-5'],
-  gemini: ['gemini-4-hydrogen', 'gemini-4-argon'],
+  gemini: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon'],
 };
 
 export function modelVersion(id) {

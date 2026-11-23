@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
-import { batchAgentSettings, readBoundedJson, createStaleCache, MAX_JSON_BODY_BYTES } from '../request-utils.mjs';
+import { batchAgentSettings, readBoundedJson, createStaleCache, MAX_JSON_BODY_BYTES, swapAgentProvider } from '../request-utils.mjs';
+import { publicPayload } from '../http-boundary.mjs';
 function request(headers = {}) { const req = new PassThrough(); req.headers = headers; return req; }
 test('bounded JSON counts UTF-8 bytes, rejects declared/chunked oversize, invalid JSON and aborts', async () => {
   let req = request(); let result = readBoundedJson(req, 15); req.end('{"x":"中文"}'); assert.deepEqual(await result, { x: '中文' });
@@ -55,4 +56,16 @@ test('slow CLI auth probe yields to the event loop and reports status when it co
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(typeof completeAuth, 'function'); // unrelated I/O still runs while probe is pending
   completeAuth(); assert.equal((await result).claude.loggedIn, true);
+});
+test('swapAgentProvider swaps both ways, keeps handle and hides both keys', () => {
+  const agent = { id: 'k', handle: 'Kimi', name: 'Kimi (API · 走百炼)', providerLabel: '百炼', baseUrl: 'https://b.test/v1', apiKey: 'sk-b', models: ['kimi-k3.1-pro'], defaultModel: 'kimi-k3.1-pro',
+    altProvider: { name: 'Kimi (API)', providerLabel: '官方', baseUrl: 'https://o.test/v1', apiKey: 'sk-o', models: ['kimi-k3', 'kimi-k2.6'], defaultModel: 'kimi-k3' } };
+  const once = swapAgentProvider(agent);
+  assert.equal(once.handle, 'Kimi'); assert.equal(once.baseUrl, 'https://o.test/v1'); assert.equal(once.apiKey, 'sk-o'); assert.equal(once.defaultModel, 'kimi-k3');
+  assert.equal(once.altProvider.apiKey, 'sk-b'); assert.equal(once.excludedModels, undefined);
+  assert.deepEqual(swapAgentProvider(once), { ...agent, altProvider: { ...agent.altProvider, excludedModels: undefined } });
+  assert.equal(agent.baseUrl, 'https://b.test/v1'); // 原对象不动
+  const shown = publicPayload(once);
+  assert.equal(JSON.stringify(shown).includes('sk-'), false); assert.equal(shown.altProvider.apiKeySet, true);
+  assert.throws(() => swapAgentProvider({ id: 'x' }), e => e.status === 400);
 });

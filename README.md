@@ -1,10 +1,12 @@
 # Tsibec-qunliao · 群聊
 
+[English](README.en.md)
+
 在自己电脑上开一个「AI 群聊」：把 ChatGPT（Codex）、Claude、Gemini 和各家 API 模型拉进同一个群，@ 谁谁回答，也能让它们自由讨论。订阅版直接用你本机已经登录的命令行工具，不另外花 API 的钱。
 
-![群聊界面（演示数据）](docs/screenshot.png)
+![群聊界面（演示数据）](docs/demo-zh.gif)
 
-*A local multi-AI group chat for macOS and Windows: @mention Codex, Claude Code, Gemini and any OpenAI-compatible API in one thread. Subscription channels drive the CLIs you are already logged into.*
+**在线演示：**[chat.tsibec.com](https://chat.tsibec.com/)，全是示例数据，不会真的发给任何 AI。
 
 > **主要在 macOS 上用。** Windows 已做适配，自动测试通过，但还没有真人在 Windows 上完整用过，遇到问题欢迎[提 Issue](https://github.com/czynk5tcn2-afk/Tsibec-qunliao/issues/new/choose)。详见下面的「系统支持」。
 

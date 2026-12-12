@@ -1,0 +1,32 @@
+name: Deploy demo to Cloudflare
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Same steps as the manual deploy noted in demo-site/wrangler.jsonc
+      - run: npm ci --prefix frontend-next
+      - name: Build demo-only site into demo-site/dist
+        run: npm run build:demo
+        working-directory: frontend-next
+      - name: wrangler deploy (Worker tsibec-qunliao-demo, static assets from demo-site/dist)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.173.1"
+          workingDirectory: demo-site
+          command: deploy

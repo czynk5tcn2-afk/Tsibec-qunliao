@@ -6,12 +6,12 @@ import fs from 'node:fs';
 const source = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
 import crypto from 'node:crypto';
 import { effectiveEffort } from '../frontend-next/src/model-capabilities.mjs';
-import { selectModel } from '../frontend-next/src/model-catalog.mjs';
+import { selectModel, modelIds } from '../frontend-next/src/model-catalog.mjs';
 import { formatChatAttachments } from '../chat-attachments.mjs';
 import { createPublicProgress, earlierPublicProgress } from '../public-progress.mjs';
 export function serverContext(seed) {
   const context = vm.createContext({
-    effectiveEffort, selectModel, formatChatAttachments, createPublicProgress, earlierPublicProgress,
+    effectiveEffort, selectModel, modelIds, formatChatAttachments, createPublicProgress, earlierPublicProgress,
     beginConnectorDiagnostics: () => ({ args: [], finish: () => null }),
     crypto, URL, structuredClone, recoverApiTurn, withDocumentLease: createKeyedQueue(), withNotionPageLease: createKeyedQueue(), cliSelections: {}, storageFailure: null, refreshCliPaths() {},
     ...seed,

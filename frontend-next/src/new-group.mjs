@@ -1,8 +1,11 @@
+import { T } from './i18n.mjs';
+
 export function defaultGroupName(groups = []) {
   const names = new Set(groups.map(group => group.name));
   let n = groups.length + 1;
-  while (names.has(`新策划群 ${n}`)) n += 1;
-  return `新策划群 ${n}`;
+  const name = k => T(`新策划群 ${k}`, `New group ${k}`);
+  while (names.has(name(n))) n += 1;
+  return name(n);
 }
 export function createGroupFlow() {
   let pending = null;

@@ -1,6 +1,7 @@
 import React, { forwardRef, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { mentionHandle, mentionTokens, atomicRange } from './mention-core.mjs';
 import './mention-input.css';
+import { T } from './i18n.mjs';
 type Agent = { id: string; handle: string; color?: string };
 export type MentionInputHandle = { focus(): void; insertMention(agentOrHandle: Agent | string): void };
 type Props = { value: string; onChange(value: string): void; onSend(): void; onQueue?(): void; agents: Agent[]; placeholder?: string; ariaLabel: string; className?: string };
@@ -92,5 +93,5 @@ export function InputHeightGrip({ storageKey }: { storageKey: string }) {
     win.addEventListener('pointerup', up);
   };
   const reset = () => { apply(null); try { localStorage.removeItem(key); } catch {} };
-  return <div ref={grip} className="input-grip" role="separator" aria-orientation="horizontal" aria-label="拖动调整输入框高度" title="往上拖变高，往下拖变矮；双击恢复默认" onPointerDown={onPointerDown} onDoubleClick={reset} />;
+  return <div ref={grip} className="input-grip" role="separator" aria-orientation="horizontal" aria-label={T('拖动调整输入框高度', 'Drag to resize the input')} title={T('往上拖变高，往下拖变矮；双击恢复默认', 'Drag up to grow, down to shrink; double-click to reset')} onPointerDown={onPointerDown} onDoubleClick={reset} />;
 }

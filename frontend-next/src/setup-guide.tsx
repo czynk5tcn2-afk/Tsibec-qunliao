@@ -1,7 +1,8 @@
 // 接入 AI 的引导：空群里一个通道都不能用时显示整张卡；输入框里选了没接好的通道时弹出那一家的步骤。
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './core.mjs';
-import { channelStatus, launchLabel, setupRows, setupSteps } from './channel-status.mjs';
+import { channelStatus, launchLabel, setupRows, setupSteps, NOT_INSTALLED } from './channel-status.mjs';
+import { T } from './i18n.mjs';
 import { Any, Face, Icon } from './ui';
 
 // 剪贴板接口被拒时退回老办法（选中隐藏文本框再复制），都不行就提示手动选中
@@ -16,13 +17,13 @@ async function copyText(text: string) {
 }
 
 function Cmd({ text }: { text: string }) {
-  const [label, setLabel] = useState('复制');
+  const [label, setLabel] = useState(T('复制', 'Copy'));
   return (
     <div className="setup-cmd">
       <code>{text}</code>
       <button type="button" className="btn btn-secondary btn-xs" onClick={async () => {
-        setLabel((await copyText(text)) ? '已复制' : '复制失败，请手动选中');
-        setTimeout(() => setLabel('复制'), 1800);
+        setLabel((await copyText(text)) ? T('已复制', 'Copied') : T('复制失败，请手动选中', 'Copy failed, select it manually'));
+        setTimeout(() => setLabel(T('复制', 'Copy')), 1800);
       }}>
         {label}
       </button>
@@ -38,23 +39,23 @@ function Row({ row, cli, onOpenSettings, onLogin }: Any) {
       {a ? <Face agent={a} size={36} /> : <span className="face setup-api-face">API</span>}
       <div className="setup-row-main">
         <div className="setup-row-head">
-          <b>{a ? a.handle : 'API 通道'}</b>
-          <small>{a ? [cli?.[setupKey(a)]?.source || subtitle(a), launchLabel(cli?.[setupKey(a)])].filter(Boolean).join(' · ') : (row.names.length > 3 ? `${row.names.slice(0, 3).join('、')} 等 ${row.names.length} 家` : row.names.join('、'))}</small>
-          <span className={`setup-st ${row.ok ? 'ok' : row.text === '没找到程序' ? 'bad' : 'warn'}`}>{row.ok ? '能用了' : row.text}</span>
+          <b>{a ? a.handle : T('API 通道', 'API channels')}</b>
+          <small>{a ? [cli?.[setupKey(a)]?.source || subtitle(a), launchLabel(cli?.[setupKey(a)])].filter(Boolean).join(' · ') : (row.names.length > 3 ? T(`${row.names.slice(0, 3).join('、')} 等 ${row.names.length} 家`, `${row.names.slice(0, 3).join(', ')} and ${row.names.length - 3} more`) : row.names.join(T('、', ', ')))}</small>
+          <span className={`setup-st ${row.ok ? 'ok' : row.text === NOT_INSTALLED ? 'bad' : 'warn'}`}>{row.ok ? T('能用了', 'Ready') : row.text}</span>
         </div>
         {!row.ok && steps && (
           <>
             <p className="setup-note">{steps.note}</p>
             {steps.cmds.length > 0 && <Cmd text={steps.cmds.join(steps.sep || ' && ')} />}
             {steps.canLogin && (
-              <button type="button" className="btn btn-secondary btn-xs setup-login" onClick={() => onLogin(setupKey(a))}>在终端里打开登录</button>
+              <button type="button" className="btn btn-secondary btn-xs setup-login" onClick={() => onLogin(setupKey(a))}>{T('在终端里打开登录', 'Sign in via terminal')}</button>
             )}
           </>
         )}
         {!row.ok && row.api && (
           <p className="setup-note">
-            有哪家的 API 密钥就填哪家，不填也不影响上面的订阅通道。{' '}
-            <button type="button" className="link-btn" onClick={onOpenSettings}>去填密钥</button>
+            {T('有哪家的 API 密钥就填哪家，不填也不影响上面的订阅通道。', 'Add a key for any provider you have. Subscription channels above work without one.')}{' '}
+            <button type="button" className="link-btn" onClick={onOpenSettings}>{T('去填密钥', 'Add key')}</button>
           </p>
         )}
       </div>
@@ -63,7 +64,7 @@ function Row({ row, cli, onOpenSettings, onLogin }: Any) {
 }
 
 const setupKey = (a: Any) => (a.type === 'cli-codex' ? 'codex' : a.type === 'cli-claude' ? 'claude' : 'gemini');
-const subtitle = (a: Any) => (a.type === 'cli-codex' ? 'Codex 命令行' : a.type === 'cli-claude' ? 'Claude Code' : 'Gemini.app 或 Gemini 命令行');
+const subtitle = (a: Any) => (a.type === 'cli-codex' ? T('Codex 命令行', 'Codex CLI') : a.type === 'cli-claude' ? 'Claude Code' : T('Gemini.app 或 Gemini 命令行', 'Gemini.app or Gemini CLI'));
 
 // 重新检查：让服务立刻再找一遍本机工具，结果写回启动数据。
 export function useRecheck(setBoot: Any) {
@@ -73,7 +74,7 @@ export function useRecheck(setBoot: Any) {
     try {
       const r = await api('/api/env-check', {});
       setBoot((b: Any) => (b ? { ...b, cliStatuses: r.cliStatuses } : b));
-      setState({ note: '刚检查过' });
+      setState({ note: T('刚检查过', 'Just checked') });
     } catch (e) {
       setState({ note: (e as Error).message });
     }
@@ -90,7 +91,7 @@ export function SetupGuide({ agents, cli, onlyId, onOpenSettings, recheck }: Any
   const login = async (cliType: string) => {
     try {
       const r = await api('/api/cli-login', { cliType });
-      setLoginNote(r.message || '已打开终端，登录完回来点「重新检查」。');
+      setLoginNote(r.message || T('已打开终端，登录完回来点「重新检查」。', 'Terminal opened. Sign in, then come back and click Check again.'));
     } catch (e) {
       setLoginNote((e as Error).message);
     }
@@ -103,10 +104,10 @@ export function SetupGuide({ agents, cli, onlyId, onOpenSettings, recheck }: Any
       <div className="setup-actions">
         <button type="button" className="btn btn-primary btn-sm" disabled={recheck.busy} onClick={recheck.recheck}>
           <Icon name="refresh" size={13} />
-          {recheck.busy ? '正在检查…' : '重新检查'}
+          {recheck.busy ? T('正在检查…', 'Checking…') : T('重新检查', 'Check again')}
         </button>
-        {!onlyId && <a className="btn btn-secondary btn-sm" href="/?demo" target="_blank" rel="noreferrer">先看演示</a>}
-        <span className="setup-foot" role="status">{loginNote || recheck.note || (onlyId ? '' : '接好一个后这张卡就不再出现，之后在设置的「通道」页看状态')}</span>
+        {!onlyId && <a className="btn btn-secondary btn-sm" href="/?demo" target="_blank" rel="noreferrer">{T('先看演示', 'View demo')}</a>}
+        <span className="setup-foot" role="status">{loginNote || recheck.note || (onlyId ? '' : T('接好一个后这张卡就不再出现，之后在设置的「通道」页看状态', 'This card goes away once one is connected. Check status later under Settings > Channels.'))}</span>
       </div>
     </div>
   );
@@ -127,16 +128,16 @@ export function SetupDialog({ agent, agents, cli, recheck, onOpenSettings, onClo
   return (
     <dialog ref={ref} className="setup-dialog" onCancel={(e) => { e.preventDefault(); onClose(); }}>
       <div className="dialog-head">
-        <h2>接上 {agent.handle}</h2>
-        <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="关闭对话框" onClick={onClose}>
+        <h2>{T(<>接上 {agent.handle}</>, <>Connect {agent.handle}</>)}</h2>
+        <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label={T('关闭对话框', 'Close dialog')} onClick={onClose}>
           <Icon name="close" size={15} />
         </button>
       </div>
-      <p className="dialog-desc">这个通道现在还不能用，接好之前发给它的消息会报错。</p>
+      <p className="dialog-desc">{T('这个通道现在还不能用，接好之前发给它的消息会报错。', 'This channel isn’t ready yet. Messages sent to it will fail until it’s connected.')}</p>
       {api ? (
         <div className="setup-actions">
-          <span className="setup-foot">在设置里填上 {agent.handle} 的 API 密钥就能用。</span>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => { onClose(); onOpenSettings(); }}>去填密钥</button>
+          <span className="setup-foot">{T(<>在设置里填上 {agent.handle} 的 API 密钥就能用。</>, <>Add the {agent.handle} API key in settings to use it.</>)}</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => { onClose(); onOpenSettings(); }}>{T('去填密钥', 'Add key')}</button>
         </div>
       ) : (
         <SetupGuide agents={agents} cli={cli} onlyId={baseId} recheck={recheck} onOpenSettings={() => { onClose(); onOpenSettings(); }} />

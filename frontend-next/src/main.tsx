@@ -4,6 +4,7 @@ import { splitModels } from './model-groups.mjs';
 import { SettingsDialog } from './settings-dialog';
 import { SetupGuide, SetupDialog, useRecheck } from './setup-guide';
 import { channelStatus, anyChannelReady } from './channel-status.mjs';
+import { T, isEn } from './i18n.mjs';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MotionConfig, motion } from 'framer-motion';
@@ -57,7 +58,7 @@ function App() {
   const channel = channels[gid] ?? read('channel:' + gid, 'gemini');
   const setChannel = (value: string) => {
     setChannels(current => ({ ...current, [gid]: value }));
-    try { write('channel:' + gid, value); } catch { notify('默认通道暂时只在本页保留，浏览器存储不可用。'); }
+    try { write('channel:' + gid, value); } catch { notify(T('默认通道暂时只在本页保留，浏览器存储不可用。', 'Browser storage is unavailable. The default channel is saved for this page only.')); }
   };
   const [model, setModel] = useState('');
   const [efforts, setEfforts] = useState<Any>(() => read('effortsByModel', {}));
@@ -245,7 +246,7 @@ function App() {
           if (r.revision) revisions.current[gid] = r.revision;
           running = Boolean(r.live?.running);
           merge(gid, r);
-          if (failures >= 3) notify('服务已恢复，已重新读取任务状态；如回复未完成，请检查后再发送。');
+          if (failures >= 3) notify(T('服务已恢复，已重新读取任务状态；如回复未完成，请检查后再发送。', 'Reconnected and reloaded task status. If a reply looks incomplete, check it before sending again.'));
           failures = 0;
           setOffline(false);
         }
@@ -296,11 +297,11 @@ function App() {
         const cfg = bootref.current?.state.notify;
         if (cfg?.enabled === false) return;
         setToastGroup(evt.groupId || '');
-        notify(evt.body || evt.title || '有一轮回复完成');
+        notify(evt.body || evt.title || T('有一轮回复完成', 'A round of replies finished'));
         unread.current++;
-        document.title = `(${unread.current}) 多 AI 群聊`;
+        document.title = T(`(${unread.current}) 多 AI 群聊`, `(${unread.current}) Multi-AI Group Chat`);
         if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-          const n = new Notification(evt.title || '回复完成', { body: evt.body });
+          const n = new Notification(evt.title || T('回复完成', 'Reply finished'), { body: evt.body });
           n.onclick = () => {
             window.focus();
             setGid(evt.groupId);
@@ -350,14 +351,14 @@ function App() {
     try {
       write(key, value);
     } catch {
-      notify('浏览器存储已满，草稿暂时只在本页保留，请复制备份。');
+      notify(T('浏览器存储已满，草稿暂时只在本页保留，请复制备份。', 'Browser storage is full. Your draft is kept on this page only, so copy it somewhere safe.'));
     }
   };
 
   const saveQueues = (update: (q: Any) => Any) => {
     queuesRef.current = update(queuesRef.current);
     setQueues(queuesRef.current);
-    try { write('sendQueues', queuesRef.current); } catch { notify('浏览器存储不可用，排队的消息只在本页保留，关掉页面会丢。'); }
+    try { write('sendQueues', queuesRef.current); } catch { notify(T('浏览器存储不可用，排队的消息只在本页保留，关掉页面会丢。', 'Browser storage is unavailable. Queued messages live on this page only and are lost if you close it.')); }
   };
   const queue = queueOf(queues, gid);
 
@@ -365,7 +366,7 @@ function App() {
   const attachmentDraft = getDraft('attachments:' + gid, '[]');
   const { attachments, attachmentError } = useMemo(() => {
     try { return { attachments: normalizeChatAttachments(JSON.parse(attachmentDraft)), attachmentError: '' }; }
-    catch { return { attachments: [], attachmentError: '附件草稿无法读取，请重新选择文件；原草稿仍保留。' }; }
+    catch { return { attachments: [], attachmentError: T('附件草稿无法读取，请重新选择文件；原草稿仍保留。', 'Draft attachments could not be loaded. Choose the files again; the draft itself is kept.') }; }
   }, [attachmentDraft]);
   const saveAttachments = (items: Any[]) => saveDraft('attachments:' + gid, JSON.stringify(items));
 
@@ -382,7 +383,7 @@ function App() {
   }, [agent?.id, JSON.stringify(agent?.models), agent?.defaultModel]);
 
   useEffect(() => {
-    try { write('effortsByModel', efforts); } catch { notify('档位暂时只在本页保留，浏览器存储不可用。'); }
+    try { write('effortsByModel', efforts); } catch { notify(T('档位暂时只在本页保留，浏览器存储不可用。', 'Browser storage is unavailable. Effort is saved for this page only.')); }
   }, [efforts]);
 
   useEffect(() => {
@@ -392,7 +393,7 @@ function App() {
       if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
     });
     unread.current = 0;
-    document.title = g?.name || '多 AI 群聊';
+    document.title = g?.name || T('多 AI 群聊', 'Multi-AI Group Chat');
   }, [gid, g?.name]);
 
   useEffect(() => {
@@ -462,12 +463,12 @@ function App() {
       action('/api/chat/send', item.payload)
         .then((sent: Any) => {
           saveQueues((q: Any) => removeQueued(q, id, item.id));
-          if (sent?.unknownMentions?.length) notify(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`);
+          if (sent?.unknownMentions?.length) notify(T(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`, `${sent.unknownMentions.join(', ')} ${sent.unknownMentions.length === 1 ? 'is not a member' : 'are not members'} of this group. Sent as plain text.`));
           if (id === active.current) near.current = true;
         })
         .catch((e: Any) => {
-          saveQueues((q: Any) => pauseQueue(q, id, '发送失败'));
-          notify(`排队的消息没发出去：${e.message}。队列已暂停，点「继续」重试。`);
+          saveQueues((q: Any) => pauseQueue(q, id, T('发送失败', 'Send failed')));
+          notify(T(`排队的消息没发出去：${e.message}。队列已暂停，点「继续」重试。`, `Queued message failed to send: ${e.message}. Queue paused; click Resume to retry.`));
         })
         .finally(() => { dispatching.current[id] = false; setQueueTick(t => t + 1); });
     }
@@ -488,7 +489,7 @@ function App() {
     if (offline || (!draft.trim() && !attachments.length)) return false;
     if (live.storageError) throw Error(live.storageError);
     if (attachmentError) throw Error(attachmentError);
-    if (attachments.length && !boot?.capabilities?.chatAttachments) throw Error('当前服务尚未支持 Markdown 附件，请更新服务后再发送；文字和附件草稿已保留。');
+    if (attachments.length && !boot?.capabilities?.chatAttachments) throw Error(T('当前服务尚未支持 Markdown 附件，请更新服务后再发送；文字和附件草稿已保留。', "This server doesn't support Markdown attachments yet. Update it and send again; your text and attachments are kept."));
     return true;
   };
   const buildPayload = (id: string, text: string) => ({
@@ -499,13 +500,13 @@ function App() {
     selectedAgentIds: [agent?.id],
     ...buildModelEffortOverrides(agents, agent?.id, model, efforts, legacyEffort, read),
   });
-  const confirmLarge = async (payload: Any, verb = '发送') => {
+  const confirmLarge = async (payload: Any, verb = T('发送', 'Send')) => {
     if (!boot?.capabilities?.promptPreview) return true;
     const preview = await api('/api/chat/preview', payload);
     if (!preview.large) return true;
     if (game.win) game.back();
-    const details = preview.members.map((m: Any) => `@${m.handle} 约 ${m.tokens.toLocaleString()} tokens（补读 ${m.unreadCount} 层）`).join('；');
-    return Boolean(await ask(`向「${g?.name || '本群'}」${verb}长内容？`, `${details}。这是公开输入估算，不含个人会话历史及工具；可能超过所选模型窗口，每位 AI 会分别消耗额度。可以取消后拆分附件或将无关旧楼层设为对 AI 隐身。`, [], { confirmText: '继续' + verb }));
+    const details = preview.members.map((m: Any) => T(`@${m.handle} 约 ${m.tokens.toLocaleString()} tokens（补读 ${m.unreadCount} 层）`, `@${m.handle} ~${m.tokens.toLocaleString()} tokens (${m.unreadCount} unread)`)).join(T('；', '; '));
+    return Boolean(await ask(T(`向「${g?.name || '本群'}」${verb}长内容？`, `${verb} a long message in "${g?.name || 'this group'}"?`), T(`${details}。这是公开输入估算，不含个人会话历史及工具；可能超过所选模型窗口，每位 AI 会分别消耗额度。可以取消后拆分附件或将无关旧楼层设为对 AI 隐身。`, `${details}. This estimates the shared input only, not each AI's own session history or tools. It may exceed the selected model's context window, and each AI is billed separately. You can cancel, then split attachments or hide unrelated older messages from AI.`), [], { confirmText: T('继续' + verb, verb + ' anyway') }));
   };
   const clearComposer = (id: string, text: string) => {
     if (getDraft(draftKey(id)) === text) saveDraft(draftKey(id), '');
@@ -524,7 +525,7 @@ function App() {
         const payload = buildPayload(id, text);
         if (!(await confirmLarge(payload))) return;
         const sent = await action('/api/chat/send', payload);
-        if (sent?.unknownMentions?.length) notify(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`);
+        if (sent?.unknownMentions?.length) notify(T(`${sent.unknownMentions.join('、')} 不是本群成员，当普通文字发出了`, `${sent.unknownMentions.join(', ')} ${sent.unknownMentions.length === 1 ? 'is not a member' : 'are not members'} of this group. Sent as plain text.`));
         clearComposer(id, text);
         near.current = true;
       } finally {
@@ -541,7 +542,7 @@ function App() {
       const id = gid;
       const text = draft;
       const payload = buildPayload(id, text);
-      if (!(await confirmLarge(payload, '排队'))) return;
+      if (!(await confirmLarge(payload, T('排队', 'Queue')))) return;
       const effort = payload.effortOverrides?.[agent?.id];
       saveQueues((q: Any) => enqueueItem(q, id, {
         id: crypto.randomUUID(),
@@ -554,7 +555,7 @@ function App() {
     });
 
   const pullBack = (item: Any) => {
-    if (draft.trim() || attachments.length) return notify('输入框里还有内容，先发出或清空，再把排队的消息拉回来改。');
+    if (draft.trim() || attachments.length) return notify(T('输入框里还有内容，先发出或清空，再把排队的消息拉回来改。', "The input box isn't empty. Send or clear it before pulling a queued message back to edit."));
     saveDraft(draftKey(gid), item.text);
     saveAttachments(item.payload.attachments || []);
     if (item.payload.replyToSeq) setReply((r: Any) => ({ ...r, [gid]: item.payload.replyToSeq }));
@@ -565,32 +566,32 @@ function App() {
   // 叫停时队列一起暂停，免得刚停下又自动发出下一条
   const stopRun = (immediate: boolean) =>
     safe(async () => {
-      saveQueues((q: Any) => pauseQueue(q, gid, '已叫停'));
+      saveQueues((q: Any) => pauseQueue(q, gid, T('已叫停', 'Stopped')));
       await action('/api/groups/stop', immediate ? { groupId: gid, immediate: true } : { groupId: gid });
     });
 
   const latestSeq = messages.length ? messages[messages.length - 1].seq : 0;
-  const startSeqField = () => ({ label: '从第几楼开始读', value: '', type: 'number', placeholder: `留空＝从现在开始；填 1＝从头读（1–${latestSeq || 1}）` });
+  const startSeqField = () => ({ label: T('从第几楼开始读', 'Start reading from #'), value: '', type: 'number', placeholder: T(`留空＝从现在开始；填 1＝从头读（1–${latestSeq || 1}）`, `Blank = from now; 1 = from the start (1–${latestSeq || 1})`) });
   const readStartSeq = (raw: string) => {
     const text = String(raw || '').trim().replace(/^#/, '');
     if (!text) return undefined;
     const n = Number(text);
-    if (!Number.isInteger(n) || n < 1) throw Error('起始楼层要填正整数，留空表示从现在开始。');
+    if (!Number.isInteger(n) || n < 1) throw Error(T('起始楼层要填正整数，留空表示从现在开始。', 'Enter a whole number of 1 or more, or leave it blank to start from now.'));
     return n;
   };
 
   const hideRange = () => safe(async () => {
     if (!latestSeq) return;
-    const choice = await ask('一段楼层对 AI 隐身', '隐身的楼层 AI 补读时会跳过，消息本身保留，随时能恢复。系统通知和报错本来就不给 AI 看，不受影响。', [
-      { label: '从第几楼', value: '1', type: 'number' },
-      { label: '到第几楼', value: String(latestSeq), type: 'number' },
-      { label: '操作', value: 'hide', options: [{ value: 'hide', label: '对 AI 隐身' }, { value: 'show', label: '恢复可见' }] },
-    ], { confirmText: '执行' });
+    const choice = await ask(T('一段楼层对 AI 隐身', 'Hide messages from AI'), T('隐身的楼层 AI 补读时会跳过，消息本身保留，随时能恢复。系统通知和报错本来就不给 AI 看，不受影响。', "AI skips hidden messages when catching up. The messages stay and can be restored anytime. System notices and errors are never shown to AI, so they aren't affected."), [
+      { label: T('从第几楼', 'From #'), value: '1', type: 'number' },
+      { label: T('到第几楼', 'To #'), value: String(latestSeq), type: 'number' },
+      { label: T('操作', 'Action'), value: 'hide', options: [{ value: 'hide', label: T('对 AI 隐身', 'Hide from AI') }, { value: 'show', label: T('恢复可见', 'Make visible') }] },
+    ], { confirmText: T('执行', 'Apply') });
     if (!choice) return;
     const from = readStartSeq(choice[0]), to = readStartSeq(choice[1]);
-    if (!from || !to) throw Error('起止楼层都要填。');
+    if (!from || !to) throw Error(T('起止楼层都要填。', 'Fill in both the start and end messages.'));
     const r = await action('/api/messages/ignore-range', { groupId: gid, from, to, ignored: choice[2] === 'hide' });
-    notify(`#${Math.min(from, to)}–#${Math.max(from, to)}：${r.changed ?? 0} 楼已${choice[2] === 'hide' ? '对 AI 隐身' : '恢复可见'}。`);
+    notify(T(`#${Math.min(from, to)}–#${Math.max(from, to)}：${r.changed ?? 0} 楼已${choice[2] === 'hide' ? '对 AI 隐身' : '恢复可见'}。`, `#${Math.min(from, to)}–#${Math.max(from, to)}: ${r.changed ?? 0} message${(r.changed ?? 0) === 1 ? '' : 's'} ${choice[2] === 'hide' ? 'hidden from AI' : 'made visible'}.`));
   });
 
   const createInstance = (baseAgentId: string) => safe(async () => {
@@ -599,60 +600,60 @@ function App() {
     const id = gid;
     setCreatingInstance(true);
     try {
-      if (live.running) throw Error('请等本群本轮回复结束后添加 AI。');
+      if (live.running) throw Error(T('请等本群本轮回复结束后添加 AI。', 'Wait for this round of replies to finish before adding an AI.'));
       if (game.win) game.back();
       const base = agents.find(a => a.id === baseAgentId);
-      const choice = await ask(`加一个 ${base?.handle || 'AI'}？`, `个人会话、模型与原成员独立；不会自动发言，也不会继承其他 AI 的私人工具记录。本群现在到 #${latestSeq}。`, [
+      const choice = await ask(T(`加一个 ${base?.handle || 'AI'}？`, `Add another ${base?.handle || 'AI'}?`), T(`个人会话、模型与原成员独立；不会自动发言，也不会继承其他 AI 的私人工具记录。本群现在到 #${latestSeq}。`, `It gets its own session and model, separate from the original. It won't speak on its own or inherit other AIs' private tool records. This group is at #${latestSeq}.`), [
         startSeqField(),
-      ], { confirmText: '添加 AI' });
+      ], { confirmText: T('添加 AI', 'Add AI') });
       if (!choice) return;
       const start = readStartSeq(choice[0]);
       const r = await action('/api/groups/instances', { groupId: id, baseAgentId, startSeq: start });
-      if (!r.agent?.id) throw Error('服务未返回新会话，请更新服务后重试。');
+      if (!r.agent?.id) throw Error(T('服务未返回新会话，请更新服务后重试。', "The server didn't return a new session. Update it and try again."));
       if (active.current === id) setChannel(r.agent.id);
-      notify(`已添加 @${r.agent.handle}，${start ? `首次发言从 #${start} 开始补读（隐身楼层跳过）` : '只读添加之后的新消息'}。`);
+      notify(T(`已添加 @${r.agent.handle}，${start ? `首次发言从 #${start} 开始补读（隐身楼层跳过）` : '只读添加之后的新消息'}。`, `Added @${r.agent.handle}. ${start ? `Its first reply catches up from #${start} (hidden messages skipped).` : 'It only reads messages sent from now on.'}`));
     } finally { instanceCreateGate.current = false; setCreatingInstance(false); }
   });
 
   const manageInstance = (member: Any) => safe(async () => {
     const id = gid;
-    if (live.running) throw Error('请等本群本轮回复结束后管理 AI。');
+    if (live.running) throw Error(T('请等本群本轮回复结束后管理 AI。', 'Wait for this round of replies to finish before managing AIs.'));
     if (game.win) game.back();
-    const choice = await ask(`管理 @${member.handle}`, '改名后请用新名字 @；移除成员会保留已有消息与用量记录。', [
-      { label: '操作', value: 'rename', options: [{ value: 'rename', label: '改名' }, { value: 'remove', label: '移出本群' }] },
-      { label: '成员名（改名时使用）', value: member.handle },
+    const choice = await ask(T(`管理 @${member.handle}`, `Manage @${member.handle}`), T('改名后请用新名字 @；移除成员会保留已有消息与用量记录。', 'After renaming, @ the new name. Removing a member keeps its messages and usage records.'), [
+      { label: T('操作', 'Action'), value: 'rename', options: [{ value: 'rename', label: T('改名', 'Rename') }, { value: 'remove', label: T('移出本群', 'Remove from group') }] },
+      { label: T('成员名（改名时使用）', 'Member name (for rename)'), value: member.handle },
     ]);
     if (!choice) return;
     const operation = choice[0];
-    if (operation === 'remove' && !(await ask(`移除 @${member.handle}？`, '移除后不能继续 @ 此成员；群里已有消息和用量记录保留。', [], { danger: true, confirmText: '移除成员' }))) return;
+    if (operation === 'remove' && !(await ask(T(`移除 @${member.handle}？`, `Remove @${member.handle}?`), T('移除后不能继续 @ 此成员；群里已有消息和用量记录保留。', "You won't be able to @ this member anymore. Existing messages and usage records are kept."), [], { danger: true, confirmText: T('移除成员', 'Remove member') }))) return;
     await action(`/api/groups/instances/${operation}`, { groupId: id, agentId: member.id, handle: choice[1] });
     if (operation === 'remove' && active.current === id && channel === member.id) setChannel(member.baseAgentId);
-    notify(operation === 'remove' ? '已移除成员，历史消息保留。' : '成员已改名，请使用新名字 @。');
+    notify(operation === 'remove' ? T('已移除成员，历史消息保留。', 'Member removed. Past messages are kept.') : T('成员已改名，请使用新名字 @。', 'Member renamed. Use the new name to @ it.'));
   });
 
   const reset = (agentId?: string) =>
     safe(async () => {
       if (live.running) {
-        notify('请先立即叫停，等待本轮结束后再重开会话。');
+        notify(T('请先立即叫停，等待本轮结束后再重开会话。', 'Stop the current round and wait for it to end before resetting sessions.'));
         return;
       }
-      const targetName = agentId ? agents.find((a) => a.id === agentId)?.handle || '这个 AI' : '全员';
-      const choice = await ask(`重开「${targetName}」会话？`, `个人会话清空，群聊历史消息保留。本群现在到 #${latestSeq}。`, [startSeqField()], { confirmText: '重开会话' });
+      const targetName = agentId ? agents.find((a) => a.id === agentId)?.handle || T('这个 AI', 'this AI') : T('全员', 'everyone');
+      const choice = await ask(T(`重开「${targetName}」会话？`, `Reset session for ${targetName}?`), T(`个人会话清空，群聊历史消息保留。本群现在到 #${latestSeq}。`, `Clears the AI's own session; group chat history is kept. This group is at #${latestSeq}.`), [startSeqField()], { confirmText: T('重开会话', 'Reset session') });
       if (!choice) return;
       const start = readStartSeq(choice[0]);
       await action('/api/groups/reset-agent', { groupId: gid, agentId: agentId || 'all', startSeq: start });
-      notify(`已重开${targetName}会话${start ? `，下次从 #${start} 开始读` : ''}`);
+      notify(T(`已重开${targetName}会话${start ? `，下次从 #${start} 开始读` : ''}`, `Session reset for ${targetName}${start ? `. Next reply reads from #${start}` : ''}`));
     });
 
   const undoNotion = (msgId: string) =>
     safe(async () => {
-      if (!(await ask('撤回 Notion 写入？', '将恢复写入前备份正文；若是新建页面则移入回收站。'))) return;
+      if (!(await ask(T('撤回 Notion 写入？', 'Undo Notion write?'), T('将恢复写入前备份正文；若是新建页面则移入回收站。', 'Restores the page body backed up before the write. A newly created page is moved to trash.')))) return;
       const r = await action('/api/notion/undo', { groupId: gid, msgId });
-      if (r.needForce && (await ask('远端页面已有后续修改', '继续撤回会覆盖后来修改的内容，是否仍然强制撤回？', [], { danger: true }))) {
+      if (r.needForce && (await ask(T('远端页面已有后续修改', 'The page has been edited since'), T('继续撤回会覆盖后来修改的内容，是否仍然强制撤回？', 'Undoing now overwrites those later edits. Force undo anyway?'), [], { danger: true }))) {
         const r2 = await action('/api/notion/undo', { groupId: gid, msgId, force: true });
-        notify(r2.ok ? '已撤回 Notion 写入' : r2.error || '部分写入未撤回');
+        notify(r2.ok ? T('已撤回 Notion 写入', 'Notion write undone') : r2.error || T('部分写入未撤回', 'Some writes were not undone'));
       } else if (!r.needForce) {
-        notify(r.ok ? '已撤回 Notion 写入' : r.error || '部分写入未撤回');
+        notify(r.ok ? T('已撤回 Notion 写入', 'Notion write undone') : r.error || T('部分写入未撤回', 'Some writes were not undone'));
       }
     });
 
@@ -673,7 +674,7 @@ function App() {
 
   const renameGroup = (grp: Any) =>
     safe(async () => {
-      const v = await ask('修改群聊名称', '', [{ label: '名称', value: grp.name }]);
+      const v = await ask(T('修改群聊名称', 'Rename group chat'), '', [{ label: T('名称', 'Name'), value: grp.name }]);
       if (v && v[0]?.trim()) {
         await api('/api/groups/rename', { groupId: grp.id, name: v[0].trim() });
         await load();
@@ -684,10 +685,10 @@ function App() {
     safe(async () => {
       if (
         await ask(
-          `删除「${grp.name}」？`,
-          '将永久删除该群的全部聊天记录，无法撤销。不会删除远端 Notion 页面。',
+          T(`删除「${grp.name}」？`, `Delete "${grp.name}"?`),
+          T('将永久删除该群的全部聊天记录，无法撤销。不会删除远端 Notion 页面。', "This permanently deletes the group's chat history and can't be undone. Notion pages are not deleted."),
           [],
-          { danger: true, confirmText: '确认删除' }
+          { danger: true, confirmText: T('确认删除', 'Delete') }
         )
       ) {
         await api('/api/groups/delete', { groupId: grp.id });
@@ -706,7 +707,7 @@ function App() {
     })());
     const target = direction < 0 ? candidates.at(-1) : candidates[0];
     if (target) jump(target.seq);
-    else notify(direction < 0 ? '前面没有你的消息了' : '后面没有你的消息了');
+    else notify(direction < 0 ? T('前面没有你的消息了', 'No earlier messages from you') : T('后面没有你的消息了', 'No later messages from you'));
   };
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -716,7 +717,7 @@ function App() {
       if (event.code === 'KeyF') {
         event.preventDefault();
         setPanel('search');
-        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.drawer input[aria-label="搜索正文"]')?.focus());
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.drawer input[data-drawer-autofocus]')?.focus());
       } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         if (panel || (event.target as HTMLElement)?.closest('input, textarea, [contenteditable="true"]')) return;
         event.preventDefault();
@@ -729,13 +730,13 @@ function App() {
 
   const overrides = buildModelEffortOverrides(agents, agent?.id, model, efforts, legacyEffort, read);
   const quickModel = (a: Any) => `${shortModel(overrides.modelOverrides[a.id])} · ${shortEffort(overrides.effortOverrides[a.id])}`;
-  const quickTitle = (a: Any) => `@${a.handle} · ${overrides.modelOverrides[a.id]} · ${overrides.effortOverrides[a.id] || '自动'}（下次发送）`;
+  const quickTitle = (a: Any) => T(`@${a.handle} · ${overrides.modelOverrides[a.id]} · ${overrides.effortOverrides[a.id] || '自动'}（下次发送）`, `@${a.handle} · ${overrides.modelOverrides[a.id]} · ${overrides.effortOverrides[a.id] || 'auto'} (next send)`);
   // 快捷 @ 悬停即显：模型全名 + 档位（下次发送用的）
   const QuickTip = ({ a }: Any) => (
     <span className="at-tip" role="tooltip">
       <b>@{a.handle}</b>
-      <span>{overrides.modelOverrides[a.id] || '默认模型'}</span>
-      <span>档位 {shortEffort(overrides.effortOverrides[a.id])}</span>
+      <span>{overrides.modelOverrides[a.id] || T('默认模型', 'Default model')}</span>
+      <span>{T('档位', 'Effort')} {shortEffort(overrides.effortOverrides[a.id])}</span>
     </span>
   );
   const selectedMessages = messages.filter(m => selected[gid + ':' + m.seq]);
@@ -744,17 +745,17 @@ function App() {
   const exportChat = (selectionOnly: boolean) => {
     const rows = selectionOnly ? selectedMessages : messages;
     if (!rows.length) return;
-    downloadMarkdown(g.name + (selectionOnly ? '-所选楼层' : '-全部楼层'), exportMarkdown(g, rows, agents));
+    downloadMarkdown(g.name + (selectionOnly ? T('-所选楼层', '-selected') : T('-全部楼层', '-all')), exportMarkdown(g, rows, agents));
   };
 
   if (!boot || !g) {
     return (
       <div className="loading">
         <span className="brand-mark">✳</span>
-        <h2>把想法，放在一起。</h2>
-        <p>{toast || '正在连接本机多 AI 协同工作台…'}</p>
+        <h2>{T('把想法，放在一起。', 'Bring your ideas together.')}</h2>
+        <p>{toast || T('正在连接本机多 AI 协同工作台…', 'Connecting to your local Multi-AI workspace…')}</p>
         <button type="button" className="btn btn-primary" onClick={() => safe(load)}>
-          重新连接
+          {T('重新连接', 'Reconnect')}
         </button>
       </div>
     );
@@ -784,7 +785,7 @@ function App() {
         label: a.handle,
         ...readyLabel(a, 'CLI'),
         color: a.color,
-        group: '常用通道',
+        group: T('常用通道', 'Common channels'),
       })),
     ...agents
       .filter((a: Any) => a.type === 'custom-api')
@@ -794,7 +795,7 @@ function App() {
         label: a.handle,
         ...readyLabel(a, 'API'),
         color: a.color,
-        group: '更多 API 通道',
+        group: T('更多 API 通道', 'More API channels'),
       })),
   ];
 
@@ -816,7 +817,7 @@ function App() {
     <MotionConfig reducedMotion="user">
       {demoOnly && (
         <a className="demo-only-bar" href="https://github.com/czynk5tcn2-afk/Tsibec-qunliao" target="_blank" rel="noopener">
-          <span className="demo-only-long">这是在线演示，内容都是示例，不会发给任何 AI。</span><span className="demo-only-short">在线演示，内容是示例。</span><b>想自己用，去 GitHub 下载</b>
+          <span className="demo-only-long">{T('这是在线演示，内容都是示例，不会发给任何 AI。', 'This is an online demo with sample content. Nothing is sent to any AI.')}</span><span className="demo-only-short">{T('在线演示，内容是示例。', 'Demo with sample content.')}</span><b>{T('想自己用，去 GitHub 下载', 'Get your own on GitHub')}</b>
         </a>
       )}
       <div className="app">
@@ -824,17 +825,17 @@ function App() {
         {sidebar && (
           <aside className="sidebar">
             <div className="sidebar-section-head">
-              <h3>预设提示词 <small>{presets.length}</small></h3>
+              <h3>{T('预设提示词', 'Saved prompts')} <small>{presets.length}</small></h3>
               <button
                 type="button"
                 className="btn btn-secondary btn-sm icon-only round"
-                aria-label="新增预设提示词"
-                title="新增预设提示词"
+                aria-label={T('新增预设提示词', 'New saved prompt')}
+                title={T('新增预设提示词', 'New saved prompt')}
                 onClick={() =>
                   safe(async () => {
-                    const v = await ask('新增预设提示词', '点击「使用」会追加到当前输入框末尾，不会自动发送；点击标题可展开/收起详情。', [
-                      { label: '标题' },
-                      { label: '提示词内容', multiline: true },
+                    const v = await ask(T('新增预设提示词', 'New saved prompt'), T('点击「使用」会追加到当前输入框末尾，不会自动发送；点击标题可展开/收起详情。', 'Use adds it to the end of the input box without sending. Click a title to expand or collapse it.'), [
+                      { label: T('标题', 'Title') },
+                      { label: T('提示词内容', 'Prompt'), multiline: true },
                     ]);
                     if (v && v[0]?.trim()) {
                       await api('/api/prompt-presets/save', { title: v[0].trim(), content: v[1] || '' });
@@ -848,14 +849,14 @@ function App() {
             </div>
 
             <div className="sidebar-preset-list">
-              {!presets.length && <p className="muted-note">还没有预设提示词，点右上角的加号保存常用内容。</p>}
+              {!presets.length && <p className="muted-note">{T('还没有预设提示词，点右上角的加号保存常用内容。', 'No saved prompts yet. Click + at the top right to save text you use often.')}</p>}
               {presets.map((p: Any) => (
                 <div className={'preset-card' + (expandedPresets[p.id] ? ' is-open' : '')} key={p.id}>
                   <div className="preset-row">
                     <button
                       type="button"
                       className="preset-main"
-                      aria-label={`预设「${p.title}」详情`}
+                      aria-label={T(`预设「${p.title}」详情`, `Prompt details: ${p.title}`)}
                       aria-expanded={!!expandedPresets[p.id]}
                       aria-controls={`preset-content-${p.id}`}
                       onClick={() => setExpandedPresets((current) => ({ ...current, [p.id]: !current[p.id] }))}
@@ -865,29 +866,29 @@ function App() {
                     <button
                       type="button"
                       className="preset-use"
-                      aria-label={`使用预设「${p.title}」`}
+                      aria-label={T(`使用预设「${p.title}」`, `Use prompt: ${p.title}`)}
                       onClick={() => {
                         saveDraft(draftKey(gid), draft + (draft ? '\n' : '') + p.content);
                         input.current?.focus();
                       }}
                     >
-                      使用
+                      {T('使用', 'Use')}
                     </button>
                   </div>
                   <div id={`preset-content-${p.id}`} className="preset-content" hidden={!expandedPresets[p.id]}>
-                    {p.content || '暂无内容'}
+                    {p.content || T('暂无内容', 'No content')}
                   </div>
                   {expandedPresets[p.id] && (
                     <div className="preset-actions">
                       <button
                         type="button"
                         className="btn btn-ghost btn-xs"
-                        aria-label={`编辑预设「${p.title}」`}
+                        aria-label={T(`编辑预设「${p.title}」`, `Edit prompt: ${p.title}`)}
                         onClick={() =>
                           safe(async () => {
-                            const v = await ask('编辑预设提示词', '', [
-                              { label: '标题', value: p.title },
-                              { label: '内容', value: p.content, multiline: true },
+                            const v = await ask(T('编辑预设提示词', 'Edit saved prompt'), '', [
+                              { label: T('标题', 'Title'), value: p.title },
+                              { label: T('内容', 'Content'), value: p.content, multiline: true },
                             ]);
                             if (v && v[0]?.trim()) {
                               await api('/api/prompt-presets/save', { id: p.id, title: v[0].trim(), content: v[1] });
@@ -896,22 +897,22 @@ function App() {
                           })
                         }
                       >
-                        编辑
+                        {T('编辑', 'Edit')}
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-xs danger-text"
-                        aria-label={`删除预设「${p.title}」`}
+                        aria-label={T(`删除预设「${p.title}」`, `Delete prompt: ${p.title}`)}
                         onClick={() =>
                           safe(async () => {
-                            if (await ask(`删除预设「${p.title}」？`)) {
+                            if (await ask(T(`删除预设「${p.title}」？`, `Delete prompt "${p.title}"?`))) {
                               await api('/api/prompt-presets/delete', { id: p.id });
                               await load();
                             }
                           })
                         }
                       >
-                        删除
+                        {T('删除', 'Delete')}
                       </button>
                     </div>
                   )}
@@ -922,7 +923,7 @@ function App() {
             <div className="sidebar-bottom">
               <button type="button" className="btn btn-secondary w-full justify-center" onClick={() => reset()}>
                 <Icon name="refresh" size={14} />
-                全员重开会话
+                {T('全员重开会话', 'Reset all sessions')}
               </button>
             </div>
           </aside>
@@ -935,8 +936,8 @@ function App() {
               <button
                 type="button"
                 className={`btn btn-ghost btn-sm icon-only ${sidebar ? 'active' : ''}`}
-                aria-label="切换左侧预设提示词栏"
-                title="收起/展开提示词栏"
+                aria-label={T('切换左侧预设提示词栏', 'Toggle saved prompts sidebar')}
+                title={T('收起/展开提示词栏', 'Show or hide saved prompts')}
                 onClick={() => setSidebar(!sidebar)}
               >
                 <Icon name="sidebar" size={16} />
@@ -947,32 +948,32 @@ function App() {
                   type="button"
                   ref={groupTriggerRef}
                   className={`group-trigger ${groupMenuOpen ? 'is-open' : ''}`}
-                  title="切换或管理群聊"
+                  title={T('切换或管理群聊', 'Switch or manage group chats')}
                   onClick={() => setGroupMenuOpen(!groupMenuOpen)}
                   aria-expanded={groupMenuOpen}
                   aria-haspopup="dialog"
                 >
                   <span className="group-title-text">{g.name}</span>
-                  <span className="floor-count-pill">{messages.length} 楼</span>
-                  {demoMode && <em className="demo-badge">安全演示</em>}
+                  <span className="floor-count-pill">{T(`${messages.length} 楼`, `${messages.length} msg${messages.length === 1 ? '' : 's'}`)}</span>
+                  {demoMode && <em className="demo-badge">{T('安全演示', 'Safe demo')}</em>}
                   <Icon name="chevronDown" size={14} />
                 </button>
 
                 {groupMenuOpen && (
-                  <div className="ui-popover group-popover" role="dialog" aria-label="切换或管理群聊">
+                  <div className="ui-popover group-popover" role="dialog" aria-label={T('切换或管理群聊', 'Switch or manage group chats')}>
                     <div className="row justify-between mb-2">
-                      <b className="text-xs">切换或管理对话</b>
+                      <b className="text-xs">{T('切换或管理对话', 'Switch or manage chats')}</b>
                       <button type="button" className="btn btn-primary btn-xs" disabled={creatingGroup} onClick={createNewGroup}>
                         <Icon name="plus" size={12} />
-                        新建群聊
+                        {T('新建群聊', 'New group chat')}
                       </button>
                     </div>
                     <div className="search-input-box compact mb-2">
                       <Icon name="search" size={13} />
                       <input
                         autoFocus
-                        aria-label="搜索群聊名称"
-                        placeholder="搜索群聊名称…"
+                        aria-label={T('搜索群聊名称', 'Search group chats')}
+                        placeholder={T('搜索群聊名称…', 'Search group chats…')}
                         value={groupQuery}
                         onChange={(e) => setGroupQuery(e.target.value)}
                       />
@@ -994,20 +995,20 @@ function App() {
                             >
                               <span className="group-pop-name">{x.name}</span>
                               <small>
-                                {x.messages?.length || 0} 楼
-                                {lastAt ? '，' + formatTime(lastAt, true) : ''}
+                                {T(`${x.messages?.length || 0} 楼`, `${x.messages?.length || 0} msg${(x.messages?.length || 0) === 1 ? '' : 's'}`)}
+                                {lastAt ? T('，', ', ') + formatTime(lastAt, true) : ''}
                               </small>
                             </button>
                             <div className="group-pop-actions">
                               <button type="button" className="btn btn-ghost btn-xs" onClick={() => renameGroup(x)}>
-                                改名
+                                {T('改名', 'Rename')}
                               </button>
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-xs danger-text"
                                 onClick={() => deleteGroup(x)}
                               >
-                                删除
+                                {T('删除', 'Delete')}
                               </button>
                             </div>
                           </div>
@@ -1017,18 +1018,18 @@ function App() {
                   </div>
                 )}
               </div>
-              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="新建群聊" title="新建群聊：第一条消息会自动当群名" disabled={creatingGroup} onClick={createNewGroup}>
+              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="新建群聊" {...(isEn ? { 'aria-label': 'New group chat' } : {})} title={T('新建群聊：第一条消息会自动当群名', 'New group chat: the first message becomes its name')} disabled={creatingGroup} onClick={createNewGroup}>
                 <Icon name="plus" size={16} />
               </button>
             </div>
 
             <div className="model-control">
               <SelectMenu
-                ariaLabel="模型版本"
-                title="切换模型版本"
+                ariaLabel={T('模型版本', 'Model')}
+                title={T('切换模型版本', 'Switch model')}
                 searchable
                 allowCustom
-                searchPlaceholder={`搜索模型，输入新 ID 会加入目录…`}
+                searchPlaceholder={T(`搜索模型，输入新 ID 会加入目录…`, 'Search models, or type a new ID to add it…')}
                 value={model}
                 onChange={(nextModel) => safe(async () => {
                   const target = agent;
@@ -1038,7 +1039,7 @@ function App() {
                     const saved = result.agents.find((item: Any) => item.id === baseId);
                     modelsUpdated({ agentId: baseId, models: saved.models, modelEfforts: saved.modelEfforts, discovery: saved.modelDiscovery });
                   }
-                  try { write('pick:' + target.id, nextModel); } catch { notify('模型选择暂时只在本页保留。'); }
+                  try { write('pick:' + target.id, nextModel); } catch { notify(T('模型选择暂时只在本页保留。', 'Model choice is saved for this page only.')); }
                   if (active.current === gid && activeChannel.current === target.id) setModel(nextModel);
                 })}
                 prefix={
@@ -1047,16 +1048,16 @@ function App() {
                     <span>{agent?.handle}</span>
                   </span>
                 }
-                foldGroup="更早的型号"
+                foldGroup={T('更早的型号', 'Older models')}
                 options={(() => {
                   const { recent, older } = splitModels(allModels, [agent?.defaultModel, model], agent?.baseAgentId || agent?.id);
-                  const item = (m: string, group?: string) => ({ value: m, label: m, group, sublabel: m === agent?.defaultModel ? '默认' : undefined });
-                  return [...recent.map((m) => item(m)), ...older.map((m) => item(m, '更早的型号'))];
+                  const item = (m: string, group?: string) => ({ value: m, label: m, group, sublabel: m === agent?.defaultModel ? T('默认', 'Default') : undefined });
+                  return [...recent.map((m) => item(m)), ...older.map((m) => item(m, T('更早的型号', 'Older models')))];
                 })()}
               />
 
               <Segmented
-                ariaLabel="推理档位"
+                ariaLabel={T('推理档位', 'Reasoning effort')}
                 value={resolveEffort(agent, model, efforts, legacyEffort) || ''}
                 onChange={(value) => setEfforts((current: Any) => ({
                   ...current, [effortKey(agent?.id, model)]: value,
@@ -1067,7 +1068,7 @@ function App() {
                     value: x,
                     label: shortEffort(x),
                     disabled: !supported,
-                    title: supported ? `推理档位：${shortEffort(x)}` : `${model} 当前通道不支持「${shortEffort(x)}」档`,
+                    title: supported ? T(`推理档位：${shortEffort(x)}`, `Effort: ${shortEffort(x)}`) : T(`${model} 当前通道不支持「${shortEffort(x)}」档`, `${model} doesn't support ${shortEffort(x)} effort on this channel`),
                   };
                 })}
               />
@@ -1075,40 +1076,40 @@ function App() {
 
             <span className="header-grow" />
 
-            <nav className="header-nav" aria-label="阅读与面板">
-              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="上一条我的消息" title="上一条我的消息（输入框外按 Ctrl+Alt+↑）" onMouseDown={event => event.preventDefault()} onClick={() => jumpOwn(-1)}>
+            <nav className="header-nav" aria-label={T('阅读与面板', 'Reading and panels')}>
+              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label={T('上一条我的消息', 'My previous message')} title={T('上一条我的消息（输入框外按 Ctrl+Alt+↑）', 'My previous message (Ctrl+Alt+↑ outside the input)')} onMouseDown={event => event.preventDefault()} onClick={() => jumpOwn(-1)}>
                 <Icon name="arrowUp" size={16} />
               </button>
-              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="下一条我的消息" title="下一条我的消息（输入框外按 Ctrl+Alt+↓）" onMouseDown={event => event.preventDefault()} onClick={() => jumpOwn(1)}>
+              <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label={T('下一条我的消息', 'My next message')} title={T('下一条我的消息（输入框外按 Ctrl+Alt+↓）', 'My next message (Ctrl+Alt+↓ outside the input)')} onMouseDown={event => event.preventDefault()} onClick={() => jumpOwn(1)}>
                 <Icon name="arrowDown" size={16} />
               </button>
-              <button type="button" aria-label="搜索" title="搜索本群（Ctrl+Alt+F）" aria-pressed={panel === 'search'} className={`btn btn-ghost btn-sm icon-only ${panel === 'search' ? 'active' : ''}`} onClick={() => togglePanel('search')}>
+              <button type="button" aria-label={T('搜索', 'Search')} title={T('搜索本群（Ctrl+Alt+F）', 'Search this group (Ctrl+Alt+F)')} aria-pressed={panel === 'search'} className={`btn btn-ghost btn-sm icon-only ${panel === 'search' ? 'active' : ''}`} onClick={() => togglePanel('search')}>
                 <Icon name="search" size={16} />
               </button>
               <span className="nav-sep" />
-              <button type="button" aria-label="上下文" aria-pressed={panel === 'context'} className={`btn btn-ghost btn-sm nav-pill ${panel === 'context' ? 'active' : ''}`} onClick={() => togglePanel('context')}>
+              <button type="button" aria-label={T('上下文', 'Context')} aria-pressed={panel === 'context'} className={`btn btn-ghost btn-sm nav-pill ${panel === 'context' ? 'active' : ''}`} onClick={() => togglePanel('context')}>
                 <Icon name="layers" size={15} />
-                <span>上下文</span>
+                <span>{T('上下文', 'Context')}</span>
               </button>
               <span className="nav-sep" />
-              <button type="button" className={`btn btn-ghost btn-sm icon-only ${game.win ? 'active' : ''}`} aria-label="游戏小窗" onClick={game.open} aria-pressed={!!game.win} title="游戏小窗：需要主标签保持打开，不保证覆盖独占全屏游戏">
+              <button type="button" className={`btn btn-ghost btn-sm icon-only ${game.win ? 'active' : ''}`} aria-label={T('游戏小窗', 'Mini window')} onClick={game.open} aria-pressed={!!game.win} title={T('游戏小窗：需要主标签保持打开，不保证覆盖独占全屏游戏', 'Mini window: keep the main tab open. May not show over exclusive fullscreen games.')}>
                 <Icon name="pip" size={16} />
               </button>
-              <button type="button" aria-label="设置" title="设置" aria-pressed={panel === 'settings'} className={`btn btn-ghost btn-sm icon-only ${panel === 'settings' ? 'active' : ''}`} onClick={() => togglePanel('settings')}>
+              <button type="button" aria-label={T('设置', 'Settings')} title={T('设置', 'Settings')} aria-pressed={panel === 'settings'} className={`btn btn-ghost btn-sm icon-only ${panel === 'settings' ? 'active' : ''}`} onClick={() => togglePanel('settings')}>
                 <Icon name="sliders" size={16} />
               </button>
               <SelectMenu
-                ariaLabel="主题模式"
-                title="主题：跟随系统、日间或夜间"
+                ariaLabel={T('主题模式', 'Theme')}
+                title={T('主题：跟随系统、日间或夜间', 'Theme: system, light or dark')}
                 className="icon-select"
                 value={themeMode}
                 onChange={(value) => setThemeMode(value as 'system' | 'light' | 'dark')}
                 align="right"
                 prefix={<Icon name={resolvedTheme === 'dark' ? 'moon' : 'sun'} size={16} />}
                 options={[
-                  { value: 'system', label: '跟随系统', sublabel: `当前${resolvedTheme === 'dark' ? '夜间' : '日间'}` },
-                  { value: 'light', label: '日间' },
-                  { value: 'dark', label: '夜间' },
+                  { value: 'system', label: T('跟随系统', 'System'), sublabel: T(`当前${resolvedTheme === 'dark' ? '夜间' : '日间'}`, `Now ${resolvedTheme === 'dark' ? 'dark' : 'light'}`) },
+                  { value: 'light', label: T('日间', 'Light') },
+                  { value: 'dark', label: T('夜间', 'Dark') },
                 ]}
               />
               <div className="more-menu" ref={moreRef}>
@@ -1116,8 +1117,8 @@ function App() {
                   type="button"
                   ref={moreTriggerRef}
                   className={`btn btn-ghost btn-sm icon-only ${moreOpen ? 'active' : ''}`}
-                  aria-label="更多"
-                  title="更多：折叠长回复、导出、选择楼层、批量隐身"
+                  aria-label={T('更多', 'More')}
+                  title={T('更多：折叠长回复、导出、选择楼层、批量隐身', 'More: collapse long replies, export, select messages, bulk hide')}
                   aria-haspopup="menu"
                   aria-expanded={moreOpen}
                   onClick={() => setMoreOpen(!moreOpen)}
@@ -1125,7 +1126,7 @@ function App() {
                   <Icon name="more" size={16} />
                 </button>
                 {moreOpen && (
-                  <div className="ui-popover more-popover" role="menu" aria-label="消息阅读与导出">
+                  <div className="ui-popover more-popover" role="menu" aria-label={T('消息阅读与导出', 'Reading and export')}>
                     <button
                       type="button"
                       role="menuitem"
@@ -1136,7 +1137,7 @@ function App() {
                         setMoreOpen(false);
                       }}
                     >
-                      {allCollapsed ? '展开全部长回复' : '折叠全部长回复'}
+                      {allCollapsed ? T('展开全部长回复', 'Expand all long replies') : T('折叠全部长回复', 'Collapse all long replies')}
                     </button>
                     <button
                       type="button"
@@ -1148,7 +1149,7 @@ function App() {
                         setMoreOpen(false);
                       }}
                     >
-                      导出本群 MD
+                      {T('导出本群 MD', 'Export group as MD')}
                     </button>
                     <button
                       type="button"
@@ -1159,7 +1160,7 @@ function App() {
                         setMoreOpen(false);
                       }}
                     >
-                      {selecting ? '结束选择楼层' : '选择楼层导出'}
+                      {selecting ? T('结束选择楼层', 'Done selecting') : T('选择楼层导出', 'Select messages to export')}
                     </button>
                     <button
                       type="button"
@@ -1171,7 +1172,7 @@ function App() {
                         hideRange();
                       }}
                     >
-                      一段楼层对 AI 隐身…
+                      {T('一段楼层对 AI 隐身…', 'Hide messages from AI…')}
                     </button>
                   </div>
                 )}
@@ -1183,11 +1184,11 @@ function App() {
             {/* 中间主对话区 */}
             <main className="chat-main">
               {selecting && (
-                <div className="select-bar" role="toolbar" aria-label="选择楼层导出">
-                  <b>已选 {selectedMessages.length} 楼</b>
-                  <button type="button" className="btn btn-primary btn-xs" disabled={!selectedMessages.length} onClick={() => exportChat(true)}>导出所选</button>
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelected(current => ({ ...current, ...Object.fromEntries(messages.map(m => [gid + ':' + m.seq, false])) }))}>清空</button>
-                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelecting(false)}>结束</button>
+                <div className="select-bar" role="toolbar" aria-label={T('选择楼层导出', 'Select messages to export')}>
+                  <b>{T(`已选 ${selectedMessages.length} 楼`, `${selectedMessages.length} selected`)}</b>
+                  <button type="button" className="btn btn-primary btn-xs" disabled={!selectedMessages.length} onClick={() => exportChat(true)}>{T('导出所选', 'Export selected')}</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelected(current => ({ ...current, ...Object.fromEntries(messages.map(m => [gid + ':' + m.seq, false])) }))}>{T('清空', 'Clear')}</button>
+                  <button type="button" className="btn btn-ghost btn-xs" onClick={() => setSelecting(false)}>{T('结束', 'Done')}</button>
                 </div>
               )}
               <div
@@ -1202,19 +1203,17 @@ function App() {
                 <div className="thread">
                   {!messages.length && noChannelReady && (
                     <div className="setup-wrap">
-                      <h1>先接上一个 AI</h1>
-                      <p>群聊直接用你电脑上已经登录的 AI 工具。下面接好任意一个，就能在输入框里 @ 它。</p>
+                      <h1>{T('先接上一个 AI', 'Connect an AI first')}</h1>
+                      <p>{T('群聊直接用你电脑上已经登录的 AI 工具。下面接好任意一个，就能在输入框里 @ 它。', 'Group chat uses the AI tools already signed in on your computer. Connect any one below, then @ it in the input box.')}</p>
                       <SetupGuide agents={baseAgents} cli={boot.cliStatuses} recheck={recheck} onOpenSettings={() => { closePopovers(); setPanel('settings'); }} />
                     </div>
                   )}
                   {!messages.length && !noChannelReady && (
                     <div className="empty-state">
                       <span className="brand-mark">✳</span>
-                      <h1>从一个想法开始</h1>
+                      <h1>{T('从一个想法开始', 'Start with an idea')}</h1>
                       <p>
-                        在输入框左下角选默认回答的 AI，或点右下角的头像 <code>@</code> 几位，让他们按顺序接力。
-                        <br />
-                        每位 AI 有自己的会话，只补读还没读过的楼层。
+                        {T(<>在输入框左下角选默认回答的 AI，或点右下角的头像 <code>@</code> 几位，让他们按顺序接力。<br />每位 AI 有自己的会话，只补读还没读过的楼层。</>, <>Pick a default AI at the bottom left of the input, or tap avatars at the bottom right to <code>@</code> a few and they reply in turn.<br />Each AI has its own session and only catches up on messages it hasn't read.</>)}
                       </p>
                     </div>
                   )}
@@ -1248,46 +1247,46 @@ function App() {
                       <div className="row justify-between wrap gap-2">
                         <div className="row gap-2">
                           <span className={`status-pill ${a.danger ? 'danger' : 'warn'}`}>
-                            {a.danger ? '整页覆盖审批' : 'Notion 写入审批'}
+                            {a.danger ? T('整页覆盖审批', 'Full-page overwrite approval') : T('Notion 写入审批', 'Notion write approval')}
                           </span>
                           <b>
-                            {a.agentHandle} 请求 {a.label}
+                            {a.agentHandle} {T('请求', 'requests')} {a.label}
                           </b>
                         </div>
                         {a.url && (
                           <a href={a.url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs">
-                            <span>打开目标页面</span>
+                            <span>{T('打开目标页面', 'Open page')}</span>
                             <Icon name="external" size={12} />
                           </a>
                         )}
                       </div>
                       <p className="muted-note">
                         {a.title} · {a.undoNote}
-                        {a.danger ? '（注意：整页正文将被覆盖）' : ''}
+                        {a.danger ? T('（注意：整页正文将被覆盖）', ' (Note: the whole page body will be overwritten)') : ''}
                       </p>
                       <pre className="approval-preview">
                         {a.edits
                           ? a.edits
-                              .map((e: Any) => '删除：' + e.old_str + '\n替换为：' + (e.new_str || '（删除）'))
+                              .map((e: Any) => T('删除：', 'Delete: ') + e.old_str + T('\n替换为：', '\nReplace with: ') + (e.new_str || T('（删除）', '(delete)')))
                               .join('\n\n')
                           : a.preview || a.markdown}
                       </pre>
                       <div className="row justify-between items-center pt-1">
-                        <small>一直等你确认，不会自动超时拒绝</small>
+                        <small>{T('一直等你确认，不会自动超时拒绝', 'Waits for you. Never auto-declines.')}</small>
                         <div className="row gap-2">
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
                             onClick={() => safe(() => action('/api/notion/approval', { id: a.id, approve: false }))}
                           >
-                            拒绝
+                            {T('拒绝', 'Decline')}
                           </button>
                           <button
                             type="button"
                             className={`btn ${a.danger ? 'btn-danger' : 'btn-primary'} btn-sm`}
                             onClick={() => safe(() => action('/api/notion/approval', { id: a.id, approve: true }))}
                           >
-                            允许写入
+                            {T('允许写入', 'Allow write')}
                           </button>
                         </div>
                       </div>
@@ -1311,7 +1310,7 @@ function App() {
                       setNewBelow(false);
                     }}
                   >
-                    <span>有新消息，回到最新</span>
+                    <span>{T('有新消息，回到最新', 'New messages. Jump to latest')}</span>
                     <Icon name="arrowDown" size={13} />
                   </button>
                 )}
@@ -1319,7 +1318,7 @@ function App() {
                 {live.storageError && <div className="offline-banner" role="alert">{live.storageError}</div>}
                 {offline && (
                   <div className="offline-banner">
-                    <span>服务已断开，正在自动重连… 未自动叫停任何后台任务。</span>
+                    <span>{T('服务已断开，正在自动重连… 未自动叫停任何后台任务。', 'Disconnected. Reconnecting… No background tasks were stopped.')}</span>
                   </div>
                 )}
 
@@ -1328,19 +1327,19 @@ function App() {
                     <b>
                       {runAgent && live.mode !== 'free' && !(live.relayTotal > 1) ? runAgent.handle + ' ' : ''}
                       {live.mode === 'free'
-                        ? `自由讨论，第 ${live.round || 1} 轮`
+                        ? T(`自由讨论，第 ${live.round || 1} 轮`, `Free talk, round ${live.round || 1}`)
                         : live.relayTotal > 1
-                          ? `顺序接力 ${(live.relayDone || 0) + 1}/${live.relayTotal}`
-                          : '正在回复'}
+                          ? T(`顺序接力 ${(live.relayDone || 0) + 1}/${live.relayTotal}`, `Relay ${(live.relayDone || 0) + 1}/${live.relayTotal}`)
+                          : T('正在回复', 'Replying')}
                     </b>
-                    {live.stopping && <span className="runbar-note">本轮结束后停止</span>}
+                    {live.stopping && <span className="runbar-note">{T('本轮结束后停止', 'Stopping after this round')}</span>}
                     {(live.mode === 'free' || live.relayTotal > 1) && (
                       <button
                         type="button"
                         className="runbar-btn"
                         onClick={() => stopRun(false)}
                       >
-                        {live.mode === 'free' ? '这轮说完就停' : '停止接力'}
+                        {live.mode === 'free' ? T('这轮说完就停', 'Stop after this round') : T('停止接力', 'Stop relay')}
                       </button>
                     )}
                     <button
@@ -1348,7 +1347,7 @@ function App() {
                       className="runbar-btn stop"
                       onClick={() => stopRun(true)}
                     >
-                      立即叫停
+                      {T('立即叫停', 'Stop now')}
                     </button>
                   </div>
                 )}
@@ -1359,20 +1358,20 @@ function App() {
                   onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDragging(false); }}
                   onDrop={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDragging(false); attachmentPicker.current?.addFiles(Array.from(event.dataTransfer.files)); } }}>
                   <InputHeightGrip storageKey="composer" />
-                  {dragging && <div className="drop-hint">松开以添加 Markdown 附件（最多 5 个）</div>}
+                  {dragging && <div className="drop-hint">{T('松开以添加 Markdown 附件（最多 5 个）', 'Drop to attach Markdown files (up to 5)')}</div>}
                   {reply[gid] && (
                     <div className="reference-bar">
                       <div className="reference-info">
-                        <span className="floor-badge">回复 #{reply[gid]}</span>
+                        <span className="floor-badge">{T('回复', 'Reply to')} #{reply[gid]}</span>
                         <span className="reference-snippet">
-                          {referencedMsg?.content?.slice(0, 90) || `引用第 #${reply[gid]} 楼内容`}
+                          {referencedMsg?.content?.slice(0, 90) || T(`引用第 #${reply[gid]} 楼内容`, `Quoting message #${reply[gid]}`)}
                         </span>
                       </div>
                       <button
                         type="button"
                         className="btn btn-ghost btn-xs icon-only"
-                        aria-label="取消引用"
-                        title="取消引用"
+                        aria-label={T('取消引用', 'Cancel quote')}
+                        title={T('取消引用', 'Cancel quote')}
                         onClick={() => setReply({ ...reply, [gid]: undefined })}
                       >
                         <Icon name="close" size={13} />
@@ -1381,17 +1380,17 @@ function App() {
                   )}
 
                   {queue.items.length > 0 && (
-                    <div className={'queue-bar' + (queue.paused ? ' is-paused' : '')} role="region" aria-label="排队待发">
+                    <div className={'queue-bar' + (queue.paused ? ' is-paused' : '')} role="region" aria-label={T('排队待发', 'Queued messages')}>
                       <div className="queue-head">
                         <span className="queue-title">
-                          排队 {queue.items.length} 条
+                          {T(`排队 ${queue.items.length} 条`, `${queue.items.length} queued`)}
                           <span className="queue-state">
-                            {queue.paused ? `· ${queue.paused}，暂停自动发送` : live.running ? '· 这轮结束后按顺序发出' : '· 即将发出'}
+                            {queue.paused ? T(`· ${queue.paused}，暂停自动发送`, `· ${queue.paused}, auto-send paused`) : live.running ? T('· 这轮结束后按顺序发出', '· sends in order after this round') : T('· 即将发出', '· sending soon')}
                           </span>
                         </span>
                         {queue.paused && (
                           <button type="button" className="btn btn-xs queue-resume" onClick={() => saveQueues((q: Any) => pauseQueue(q, gid, ''))}>
-                            继续
+                            {T('继续', 'Resume')}
                           </button>
                         )}
                       </div>
@@ -1399,15 +1398,15 @@ function App() {
                         {queue.items.map((item: Any, index: number) => (
                           <li key={item.id} className="queue-item">
                             <span className="queue-num">{index + 1}</span>
-                            <button type="button" className="queue-text" title="拉回输入框修改" onClick={() => pullBack(item)}>
-                              {item.text.trim() || `（${item.payload.attachments?.length || 0} 个附件）`}
+                            <button type="button" className="queue-text" title={T('拉回输入框修改', 'Pull back to edit')} onClick={() => pullBack(item)}>
+                              {item.text.trim() || T(`（${item.payload.attachments?.length || 0} 个附件）`, `(${item.payload.attachments?.length || 0} attachment${(item.payload.attachments?.length || 0) === 1 ? '' : 's'})`)}
                             </button>
                             <span className="queue-who">{item.label}</span>
                             <button
                               type="button"
                               className="btn btn-ghost btn-xs icon-only"
-                              aria-label="删除这条排队"
-                              title="删除这条排队"
+                              aria-label={T('删除这条排队', 'Remove from queue')}
+                              title={T('删除这条排队', 'Remove from queue')}
                               onClick={() => saveQueues((q: Any) => removeQueued(q, gid, item.id))}
                             >
                               <Icon name="close" size={13} />
@@ -1420,7 +1419,7 @@ function App() {
 
                   <MentionInput
                     key={gid}
-                    ariaLabel="聊天草稿"
+                    ariaLabel={T('聊天草稿', 'Message draft')}
                     ref={input}
                     value={draft}
                     onChange={(value) => saveDraft(draftKey(gid), value)}
@@ -1429,8 +1428,8 @@ function App() {
                     onQueue={queueMessage}
                     placeholder={
                       live.running
-                        ? '讨论进行中，Enter 插话，⌘+Enter 排队到这轮结束后…'
-                        : '写下你的想法，@ 多位 AI 按顺序接力…'
+                        ? T('讨论进行中，Enter 插话，⌘+Enter 排队到这轮结束后…', 'Discussion in progress. Enter to cut in, ⌘+Enter to queue for after this round…')
+                        : T('写下你的想法，@ 多位 AI 按顺序接力…', 'Share an idea. @ several AIs to reply in turn…')
                     }
                   />
                   {attachmentError && <p className="muted-note" role="alert">{attachmentError}</p>}
@@ -1439,8 +1438,8 @@ function App() {
                   {/* 输入框底栏：通道、自由讨论、附件｜快捷 @、发送 */}
                   <div className="composer-footer">
                     <SelectMenu
-                      ariaLabel="选择公司通道"
-                      title="没 @ 时由它回答（按群记住）"
+                      ariaLabel={T('选择公司通道', 'Choose channel')}
+                      title={T('没 @ 时由它回答（按群记住）', 'Replies when no one is @-mentioned (saved per group)')}
                       className="channel-select"
                       direction="up"
                       value={channel}
@@ -1451,20 +1450,20 @@ function App() {
                     {/* 自由讨论开关 + 就地弹出规则卡片 */}
                     <div className="freetalk-control" ref={freeTalkRef}>
                       <Switch
-                        ariaLabel="自由讨论"
+                        ariaLabel={T('自由讨论', 'Free talk')}
                         checked={g.freeTalk?.enabled || false}
                         onChange={(checked) =>
                           safe(() => action('/api/groups/freetalk', { groupId: gid, enabled: checked }))
                         }
-                        label="自由讨论"
+                        label={T('自由讨论', 'Free talk')}
                       />
                       <button
                         type="button"
                         ref={freeTalkTriggerRef}
-                        aria-label="自由讨论设置"
+                        aria-label={T('自由讨论设置', 'Free talk settings')}
                         aria-expanded={freeTalkOpen}
                         aria-haspopup="dialog"
-                        title={`自由讨论设置：${(g.freeTalk?.participants || []).length || 4} 人，API 预算 $${g.freeTalk?.costCap ?? 1}`}
+                        title={T(`自由讨论设置：${(g.freeTalk?.participants || []).length || 4} 人，API 预算 $${g.freeTalk?.costCap ?? 1}`, `Free talk settings: ${(g.freeTalk?.participants || []).length || 4} AIs, API budget $${g.freeTalk?.costCap ?? 1}`)}
                         className={`btn btn-ghost btn-xs icon-only freetalk-gear ${freeTalkOpen ? 'active' : ''}`}
                         onClick={() => setFreeTalkOpen(!freeTalkOpen)}
                       >
@@ -1472,14 +1471,14 @@ function App() {
                       </button>
 
                       {freeTalkOpen && (
-                        <div className="ui-popover freetalk-popover" role="dialog" aria-label="自由讨论规则设置">
+                        <div className="ui-popover freetalk-popover" role="dialog" aria-label={T('自由讨论规则设置', 'Free talk rules')}>
                           <div className="row justify-between mb-1">
-                            <b>自由讨论规则</b>
+                            <b>{T('自由讨论规则', 'Free talk rules')}</b>
                             <button
                               type="button"
                               className="btn btn-ghost btn-xs icon-only"
                               autoFocus
-                              aria-label="关闭自由讨论设置"
+                              aria-label={T('关闭自由讨论设置', 'Close free talk settings')}
                               onClick={() => {
                                 setFreeTalkOpen(false);
                                 freeTalkTriggerRef.current?.focus();
@@ -1489,7 +1488,7 @@ function App() {
                             </button>
                           </div>
                           <p className="muted-note mb-2">
-                            打开开关后发消息开始。全员跳过、说满次数或达到预算后，完成当前轮再停止。
+                            {T('打开开关后发消息开始。全员跳过、说满次数或达到预算后，完成当前轮再停止。', 'Turn it on, then send a message to start. Once everyone passes, hits their turn limit or the budget runs out, it finishes the current round and stops.')}
                           </p>
                           <div className="freetalk-agent-list">
                             {agents.map((a: Any) => {
@@ -1497,7 +1496,7 @@ function App() {
                               return (
                                 <div key={a.id} className="freetalk-agent-row">
                                   <Switch
-                                    ariaLabel={`允许 ${a.handle} 自由讨论`}
+                                    ariaLabel={T(`允许 ${a.handle} 自由讨论`, `Let ${a.handle} join free talk`)}
                                     checked={checked}
                                     onChange={(next) =>
                                       safe(() =>
@@ -1517,10 +1516,10 @@ function App() {
                                     }
                                   />
                                   <label className="freetalk-limit-input">
-                                    <small>上限</small>
+                                    <small>{T('上限', 'Max')}</small>
                                     <input
                                       type="number"
-                                      aria-label={`${a.handle} 发言上限`}
+                                      aria-label={T(`${a.handle} 发言上限`, `${a.handle} turn limit`)}
                                       min="1"
                                       max="100"
                                       defaultValue={g.freeTalk?.maxPerAgent?.[a.id] || 5}
@@ -1536,17 +1535,17 @@ function App() {
                                         )
                                       }
                                     />
-                                    <small>次</small>
+                                    <small>{T('次', 'turns')}</small>
                                   </label>
                                 </div>
                               );
                             })}
                           </div>
                           <div className="freetalk-budget-row">
-                            <span>API 预算上限（美元，订阅不计入）</span>
+                            <span>{T('API 预算上限（美元，订阅不计入）', 'API budget (USD, subscriptions excluded)')}</span>
                             <input
                               type="number"
-                              aria-label="自由讨论 API 预算上限（美元）"
+                              aria-label={T('自由讨论 API 预算上限（美元）', 'Free talk API budget (USD)')}
                               min="0"
                               step="0.1"
                               defaultValue={g.freeTalk?.costCap ?? 1}
@@ -1567,8 +1566,8 @@ function App() {
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm icon-only"
-                      aria-label="添加 Markdown 文件"
-                      title="添加 Markdown 文件：最多 5 个，单个 1 MiB，也可以直接拖进来"
+                      aria-label={T('添加 Markdown 文件', 'Add Markdown file')}
+                      title={T('添加 Markdown 文件：最多 5 个，单个 1 MiB，也可以直接拖进来', 'Add Markdown files: up to 5, 1 MiB each. You can also drag them in.')}
                       disabled={sending}
                       onClick={() => attachmentPicker.current?.open()}
                     >
@@ -1578,7 +1577,7 @@ function App() {
                     <span className="footer-grow" />
 
                     {/* 快捷 @：头像按钮，悬停看模型和档位 */}
-                    <div className="quick-mentions" aria-label="快捷 @">
+                    <div className="quick-mentions" aria-label={T('快捷 @', 'Quick @')}>
                       {agents
                         .filter((a: Any) => !a.baseAgentId && ['ChatGPT', 'Claude', 'Gemini'].includes(a.handle))
                         .map((a: Any) => (
@@ -1610,21 +1609,21 @@ function App() {
                             <span className="at-badge">{quickBadge(a)}</span>
                             <QuickTip a={a} />
                           </button>
-                          <button type="button" className="instance-more" aria-label={`管理 ${a.handle}`} title={`管理 ${a.handle}：改名或移出本群`} onClick={() => manageInstance(a)}>
+                          <button type="button" className="instance-more" aria-label={T(`管理 ${a.handle}`, `Manage ${a.handle}`)} title={T(`管理 ${a.handle}：改名或移出本群`, `Manage ${a.handle}: rename or remove from group`)} onClick={() => manageInstance(a)}>
                             <Icon name="more" size={12} />
                           </button>
                         </span>
                       ))}
                       <SelectMenu
-                        ariaLabel="加一个 AI"
-                        title="加一个 AI：在本群开一个独立的新会话"
+                        ariaLabel={T('加一个 AI', 'Add an AI')}
+                        title={T('加一个 AI：在本群开一个独立的新会话', 'Add an AI: opens a separate new session in this group')}
                         className="add-ai"
                         value=""
                         placeholder={creatingInstance ? '…' : '＋'}
                         direction="up"
                         align="right"
                         onChange={createInstance}
-                        options={baseAgents.filter((a: Any) => ['ChatGPT', 'Claude', 'Gemini'].includes(a.handle)).map((a: Any) => ({ value: a.id, label: a.handle, sublabel: '本群独立新会话' }))}
+                        options={baseAgents.filter((a: Any) => ['ChatGPT', 'Claude', 'Gemini'].includes(a.handle)).map((a: Any) => ({ value: a.id, label: a.handle, sublabel: T('本群独立新会话', 'New separate session') }))}
                       />
                     </div>
 
@@ -1632,27 +1631,27 @@ function App() {
                       <button
                         type="button"
                         className="btn btn-ghost btn-xs demo-tick"
-                        title="模拟新增回复（不调用 AI）"
+                        title={T('模拟新增回复（不调用 AI）', 'Simulate a new reply (no AI call)')}
                         onClick={() => safe(() => action('/demo/tick', { groupId: gid }))}
                       >
-                        模拟回复
+                        {T('模拟回复', 'Mock reply')}
                       </button>
                     )}
 
                     <button
                       type="button"
                       className="queue-btn"
-                      title={live.running ? '排队：这轮回复结束后再发（⌘+Enter）' : 'AI 回复时才能排队'}
+                      title={live.running ? T('排队：这轮回复结束后再发（⌘+Enter）', 'Queue: send after this round (⌘+Enter)') : T('AI 回复时才能排队', 'You can queue only while AI is replying')}
                       disabled={!live.running || sending || offline || !!live.storageError || (!draft.trim() && !attachments.length)}
                       onClick={queueMessage}
                     >
-                      排队
+                      {T('排队', 'Queue')}
                     </button>
                     <button
                       type="button"
                       className="send-btn"
-                      aria-label={sending ? '发送中' : '发送'}
-                      title="发送（Enter）；Shift+Enter 换行"
+                      aria-label={sending ? T('发送中', 'Sending') : T('发送', 'Send')}
+                      title={T('发送（Enter）；Shift+Enter 换行', 'Send (Enter). Shift+Enter for a new line')}
                       disabled={sending || offline || !!live.storageError || (!draft.trim() && !attachments.length)}
                       onClick={send}
                     >
@@ -1676,15 +1675,15 @@ function App() {
                   <h2>
                     {
                       {
-                        search: '群内搜索',
-                        context: '上下文与会话',
+                        search: T('群内搜索', 'Search group'),
+                        context: T('上下文与会话', 'Context and sessions'),
                       }[panel]
                     }
                   </h2>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm icon-only"
-                    aria-label="关闭面板"
+                    aria-label={T('关闭面板', 'Close panel')}
                     onClick={() => setPanel('')}
                   >
                     <Icon name="close" size={16} />
@@ -1747,7 +1746,7 @@ function App() {
             }}
           >
             <span>{toast}</span>
-            {toastGroup && <b>点击跳转</b>}
+            {toastGroup && <b>{T('点击跳转', 'Click to view')}</b>}
           </div>
         )}
 
@@ -1789,10 +1788,10 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
   const cacheRate = u.cacheKnown !== false && u.inputTokens > 0 ? ((u.cachedTokens || 0) / u.inputTokens) * 100 : null;
   const delta = Number.isFinite(u.contextDeltaTokens)
     ? (u.contextDeltaTokens >= 0 ? '+' : '') + u.contextDeltaTokens.toLocaleString()
-    : '未知';
+    : T('未知', 'n/a');
   const metaBits = [
     meta.model || meta.effort ? [shortModel(meta.model || ''), meta.effort ? shortEffort(meta.effort) : ''].filter(Boolean).join(' ') : '',
-    Number.isFinite(meta.durationMs) ? `${Math.round(meta.durationMs / 1000)} 秒` : '',
+    Number.isFinite(meta.durationMs) ? T(`${Math.round(meta.durationMs / 1000)} 秒`, `${Math.round(meta.durationMs / 1000)}s`) : '',
     formatTime(m.createdAt),
   ].filter(Boolean);
 
@@ -1807,36 +1806,36 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
       <div className="msg-top">
         <div className="who-tag">
           {a && <Avatar handle={a.handle} />}
-          <b className="sender-name">{isUser ? '我' : m.senderHandle || a?.handle || '系统'}</b>
+          <b className="sender-name">{isUser ? T('我', 'Me') : m.senderHandle || a?.handle || T('系统', 'System')}</b>
           <span className="floor-num">#{m.seq}</span>
         </div>
         {metaBits.length > 0 && (
-          <div className="msg-meta" title={[meta.model, meta.effort, formatTime(m.createdAt, true)].filter(Boolean).join('，')}>
+          <div className="msg-meta" title={[meta.model, meta.effort, formatTime(m.createdAt, true)].filter(Boolean).join(T('，', ', '))}>
             {metaBits.map((bit, i) => (
               <span key={i}>{bit}</span>
             ))}
           </div>
         )}
         {m.replyToSeq && (
-          <button type="button" className="reply-ref-pill" title={`跳到第 ${m.replyToSeq} 楼`} onClick={() => onJump(m.replyToSeq)}>
-            回复 #{m.replyToSeq}
+          <button type="button" className="reply-ref-pill" title={T(`跳到第 ${m.replyToSeq} 楼`, `Jump to #${m.replyToSeq}`)} onClick={() => onJump(m.replyToSeq)}>
+            {T('回复', 'Reply to')} #{m.replyToSeq}
           </button>
         )}
-        {m.ignored && <span className="status-pill warn">对 AI 隐身</span>}
+        {m.ignored && <span className="status-pill warn">{T('对 AI 隐身', 'Hidden from AI')}</span>}
         {selecting && (
-          <button type="button" className={'select-pill' + (selected ? ' on' : '')} aria-label={`选择第 ${m.seq} 楼`} aria-pressed={selected} onClick={onSelect}>
-            {selected ? '已选' : '选择'}
+          <button type="button" className={'select-pill' + (selected ? ' on' : '')} aria-label={T(`选择第 ${m.seq} 楼`, `Select #${m.seq}`)} aria-pressed={selected} onClick={onSelect}>
+            {selected ? T('已选', 'Selected') : T('选择', 'Select')}
           </button>
         )}
         <div className="msg-tools">
-          <button type="button" className="msg-tool" aria-label="回复这一楼" title="回复这一楼" onClick={onReply}>
+          <button type="button" className="msg-tool" aria-label={T('回复这一楼', 'Reply to this message')} title={T('回复这一楼', 'Reply to this message')} onClick={onReply}>
             <Icon name="reply" size={15} />
           </button>
           <button
             type="button"
             className="msg-tool"
-            aria-label={copied ? '已复制' : '复制'}
-            title={copied ? '已复制' : '复制'}
+            aria-label={copied ? T('已复制', 'Copied') : T('复制', 'Copy')}
+            title={copied ? T('已复制', 'Copied') : T('复制', 'Copy')}
             onClick={() => {
               navigator.clipboard
                 .writeText(m.content)
@@ -1849,16 +1848,16 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
           >
             <Icon name={copied ? 'check' : 'copy'} size={15} />
           </button>
-          <button type="button" className="msg-tool" aria-label={m.ignored ? '恢复可见' : '对 AI 隐身'} title={m.ignored ? '恢复可见' : '对 AI 隐身'} onClick={onHide}>
+          <button type="button" className="msg-tool" aria-label={m.ignored ? T('恢复可见', 'Make visible') : T('对 AI 隐身', 'Hide from AI')} title={m.ignored ? T('恢复可见', 'Make visible') : T('对 AI 隐身', 'Hide from AI')} onClick={onHide}>
             <Icon name={m.ignored ? 'eye' : 'eyeOff'} size={15} />
           </button>
           {m.agentId && (
-            <button type="button" className="msg-tool" aria-label="重开会话" title="重开这位 AI 的会话" onClick={onReset}>
+            <button type="button" className="msg-tool" aria-label={T('重开会话', 'Reset session')} title={T('重开这位 AI 的会话', "Reset this AI's session")} onClick={onReset}>
               <Icon name="refresh" size={15} />
             </button>
           )}
           {long && (
-            <button type="button" className="msg-tool" aria-label={collapsed ? '展开完整回复' : '收起长回复'} title={collapsed ? '展开完整回复' : '收起长回复'} aria-expanded={!collapsed} aria-controls={'body-' + m.seq} onClick={onCollapse}>
+            <button type="button" className="msg-tool" aria-label={collapsed ? T('展开完整回复', 'Expand full reply') : T('收起长回复', 'Collapse long reply')} title={collapsed ? T('展开完整回复', 'Expand full reply') : T('收起长回复', 'Collapse long reply')} aria-expanded={!collapsed} aria-controls={'body-' + m.seq} onClick={onCollapse}>
               <Icon name={collapsed ? 'chevronDown' : 'chevronUp'} size={15} />
             </button>
           )}
@@ -1866,8 +1865,8 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
             <button
               type="button"
               className={'msg-tool' + (toolsOpen ? ' active' : '')}
-              aria-label={`工具明细（${toolCalls.length}）`}
-              title={`工具明细（${toolCalls.length}）`}
+              aria-label={T(`工具明细（${toolCalls.length}）`, `Tool details (${toolCalls.length})`)}
+              title={T(`工具明细（${toolCalls.length}）`, `Tool details (${toolCalls.length})`)}
               aria-expanded={toolsOpen}
               onClick={() => setToolsOpen(!toolsOpen)}
             >
@@ -1882,7 +1881,7 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
         <>
           <p className="collapsed-preview">{String(m.content || '').slice(0, 180)}…</p>
           <button type="button" className="btn btn-secondary btn-xs collapse-toggle" aria-expanded={false} aria-controls={'body-' + m.seq} onClick={onCollapse}>
-            展开完整回复
+            {T('展开完整回复', 'Expand full reply')}
           </button>
         </>
       )}
@@ -1902,7 +1901,7 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
               rel="noreferrer"
               className="btn btn-secondary btn-xs"
             >
-              <span>Notion《{w.title || '页面'}》</span>
+              <span>{T(<>Notion《{w.title || '页面'}》</>, <>Notion: {w.title || 'Page'}</>)}</span>
               <Icon name="external" size={11} />
             </a>
           ))}
@@ -1910,7 +1909,7 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
           {meta.notionWrites?.some((w: Any) => !w.undone && w.undoable) && (
             <button type="button" className="btn btn-danger btn-xs" onClick={onUndo}>
               <Icon name="undo" size={12} />
-              <span>撤回 Notion 写入</span>
+              <span>{T('撤回 Notion 写入', 'Undo Notion write')}</span>
             </button>
           )}
         </div>
@@ -1918,32 +1917,32 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
 
       {/* 统计：一行摘要，点开看全六项（仅属于该 AI） */}
       {m.agentId && (
-        <button type="button" className="stat-line" aria-expanded={statsOpen} title={statsOpen ? '收起' : '点开看全部六项'} onClick={() => setStatsOpen(!statsOpen)}>
-          <span>这轮新占 {delta}</span>
-          <span>花费 {typeof meta.costUsd === 'number' ? '$' + meta.costUsd.toFixed(2) : '未知'}</span>
-          <span>缓存 {cacheRate === null ? '未知' : Math.round(cacheRate) + '%'}</span>
+        <button type="button" className="stat-line" aria-expanded={statsOpen} title={statsOpen ? T('收起', 'Collapse') : T('点开看全部六项', 'Show all six stats')} onClick={() => setStatsOpen(!statsOpen)}>
+          <span>{T('这轮新占', 'Context')} {delta}</span>
+          <span>{T('花费', 'Cost')} {typeof meta.costUsd === 'number' ? '$' + meta.costUsd.toFixed(2) : T('未知', 'n/a')}</span>
+          <span>{T('缓存', 'Cache')} {cacheRate === null ? T('未知', 'n/a') : Math.round(cacheRate) + '%'}</span>
           <Icon name={statsOpen ? 'chevronUp' : 'chevronDown'} size={13} />
         </button>
       )}
       {m.agentId && statsOpen && (
         <dl className="stat-full">
-          <div title="这次输入里有多少是缓存里现成的，越高越省"><dt>缓存命中</dt><dd>{cacheRate === null ? '未知' : cacheRate.toFixed(1) + '%'}</dd></div>
-          <div title="这一轮让它的会话多占了多少 token"><dt>这轮新占</dt><dd>{delta}</dd></div>
-          <div title="回完这条后，它的会话一共占了多少 token"><dt>会话已用</dt><dd>{u.contextTokens !== undefined && u.contextTokens !== null ? u.contextTokens.toLocaleString() : '未知'}</dd></div>
-          <div title={sub ? '按 API 价格折算，不是实际扣款' : 'API 计费估算'}><dt>这轮花费</dt><dd>{money(meta.costUsd)}</dd></div>
-          <div title="它在本群到这条为止一共花了多少"><dt>{sub ? '累计折算花费' : '累计 API 花费'}</dt><dd>{money(total)}</dd></div>
-          <div title="回这条之前补读了哪些它没看过的楼层"><dt>补读楼层</dt><dd>{meta.unreadCount ? `#${meta.unreadFrom}–#${meta.unreadTo}` : '无'}</dd></div>
+          <div title={T('这次输入里有多少是缓存里现成的，越高越省', 'How much of this input was already cached. Higher is cheaper.')}><dt>{T('缓存命中', 'Cache hit')}</dt><dd>{cacheRate === null ? T('未知', 'n/a') : cacheRate.toFixed(1) + '%'}</dd></div>
+          <div title={T('这一轮让它的会话多占了多少 token', 'Tokens this round added to its session')}><dt>{T('这轮新占', 'Context added')}</dt><dd>{delta}</dd></div>
+          <div title={T('回完这条后，它的会话一共占了多少 token', 'Total tokens in its session after this reply')}><dt>{T('会话已用', 'Session used')}</dt><dd>{u.contextTokens !== undefined && u.contextTokens !== null ? u.contextTokens.toLocaleString() : T('未知', 'n/a')}</dd></div>
+          <div title={sub ? T('按 API 价格折算，不是实际扣款', 'Converted at API prices, not an actual charge') : T('API 计费估算', 'Estimated API cost')}><dt>{T('这轮花费', 'Cost this round')}</dt><dd>{money(meta.costUsd)}</dd></div>
+          <div title={T('它在本群到这条为止一共花了多少', 'Its total cost in this group up to this message')}><dt>{sub ? T('累计折算花费', 'Total (API-equivalent)') : T('累计 API 花费', 'Total API cost')}</dt><dd>{money(total)}</dd></div>
+          <div title={T('回这条之前补读了哪些它没看过的楼层', 'Messages it caught up on before this reply')}><dt>{T('补读楼层', 'Caught up')}</dt><dd>{meta.unreadCount ? `#${meta.unreadFrom}–#${meta.unreadTo}` : T('无', 'None')}</dd></div>
         </dl>
       )}
 
       {toolCalls.length > 0 && toolsOpen && (
         <div className="tool-detail-box">
-          <small className="tool-detail-head">个人工具记录，只保存在该 AI 个人会话，不占群聊公共上下文</small>
+          <small className="tool-detail-head">{T('个人工具记录，只保存在该 AI 个人会话，不占群聊公共上下文', "Private tool log. Kept in this AI's own session, not in the shared group context.")}</small>
           {toolCalls.map((t: Any, i: number) => (
             <div className="tool-detail-row" key={i}>
               <code>{t.type}</code>
               <span>{t.summary}</span>
-              <small>约 {t.tokens} tok</small>
+              <small>{T(`约 ${t.tokens} tok`, `~${t.tokens} tok`)}</small>
             </div>
           ))}
         </div>
@@ -1953,11 +1952,11 @@ function Message({ m, agents, cursors, total, onReply, onJump, onHide, onReset, 
       {cursors.length > 0 && (
         <div className="read-cursors">
           {cursors.map((c: Any) => (
-            <span className="cursor" key={c.id} style={{ background: whoColor(c) }} title={`${c.handle} 已读到 #${m.seq}`}>
+            <span className="cursor" key={c.id} style={{ background: whoColor(c) }} title={T(`${c.handle} 已读到 #${m.seq}`, `${c.handle} has read up to #${m.seq}`)}>
               {c.shortLabel || c.handle}
             </span>
           ))}
-          <span className="cursor-note">读到这里</span>
+          <span className="cursor-note">{T('读到这里', 'Read up to here')}</span>
         </div>
       )}
     </article>
@@ -1991,7 +1990,7 @@ function Runtime({ live, agents }: Any) {
               {activityLabel(v)}
             </span>
             {v.startedAt && (
-              <span className="runtime-timer">已用 {clock(now - v.startedAt)}</span>
+              <span className="runtime-timer">{T('已用', 'Elapsed')} {clock(now - v.startedAt)}</span>
             )}
           </div>
         );
@@ -1999,23 +1998,23 @@ function Runtime({ live, agents }: Any) {
       {!activities.length && (
         <div className="runtime-row">
           <span className="typing"><i /><i /><i /></span>
-          <span>正在准备回复…</span>
+          <span>{T('正在准备回复…', 'Preparing reply…')}</span>
         </div>
       )}
       {(skipped.length > 0 || spoken.length > 0 || live.apiCostUsd !== undefined) && (
         <div className="runtime-meta">
           {skipped.map((id: string) => (
             <span key={id} className="status-pill neutral">
-              {agents.find((a: Any) => a.id === id)?.handle} 本轮跳过
+              {agents.find((a: Any) => a.id === id)?.handle} {T('本轮跳过', 'passed this round')}
             </span>
           ))}
           {spoken.map(([id, n]: [string, Any]) => (
             <span key={id} className="status-pill neutral">
-              {agents.find((a: Any) => a.id === id)?.handle} 已发言 {n} 次
+              {agents.find((a: Any) => a.id === id)?.handle} {T(`已发言 ${n} 次`, `spoke ${n} time${n === 1 ? '' : 's'}`)}
             </span>
           ))}
           {live.apiCostUsd !== undefined && (
-            <span className="status-pill warn">本轮 API 花费 {money(live.apiCostUsd)}</span>
+            <span className="status-pill warn">{T('本轮 API 花费', 'API cost this round')} {money(live.apiCostUsd)}</span>
           )}
         </div>
       )}

@@ -1,6 +1,7 @@
 import React from 'react';
 import { searchMessages } from './core.mjs';
 import { Any, Icon, SelectMenu, Face, whoColor } from './ui';
+import { T, isEn } from './i18n.mjs';
 
 // 去掉 Markdown 符号，只留能读的字
 export function plainText(md: string) {
@@ -53,24 +54,24 @@ export function SearchDrawer({
           <input
             autoFocus
             data-drawer-autofocus
-            aria-label="搜索正文"
-            placeholder="搜索本群消息正文…"
+            aria-label={T('搜索正文', 'Search messages')}
+            placeholder={T('搜索本群消息正文…', 'Search messages in this group…')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           {query && (
             <button type="button" className="btn btn-ghost btn-xs" onClick={() => setQuery('')}>
-              清空
+              {T('清空', 'Clear')}
             </button>
           )}
         </div>
         <div className="row justify-between">
           <SelectMenu
-            ariaLabel="按成员筛选"
+            ariaLabel={T('按成员筛选', 'Filter by member')}
             value={filter}
             onChange={setFilter}
             options={[
-              { value: '', label: '全部成员' },
+              { value: '', label: T('全部成员', 'All members') },
               ...agents.map((a: Any) => ({
                 value: a.id,
                 label: a.handle,
@@ -78,15 +79,15 @@ export function SearchDrawer({
               })),
             ]}
           />
-          <small>{q ? `找到 ${results.length} 条` : '只搜公共消息'}</small>
+          <small>{q ? T(`找到 ${results.length} 条`, `${results.length} found`) : T('只搜公共消息', 'Public messages only')}</small>
         </div>
       </div>
 
       <div className="space-y-2">
-        {q && !results.length && <div className="empty-card">没有楼层提到「{q}」</div>}
-        {!q && <div className="search-hint">输入关键词，只显示提到它的那一句。下面是最近几条：</div>}
+        {q && !results.length && <div className="empty-card">{T(<>没有楼层提到「{q}」</>, <>No messages mention “{q}”</>)}</div>}
+        {!q && <div className="search-hint">{T('输入关键词，只显示提到它的那一句。下面是最近几条：', 'Type a keyword to see just the sentence that mentions it. Recent messages:')}</div>}
         {(q ? results : recent).map((m: Any) => {
-          const sender = m.senderHandle || agents.find((a: Any) => a.id === m.agentId)?.handle || '你';
+          const sender = m.senderHandle || agents.find((a: Any) => a.id === m.agentId)?.handle || T('你', 'You');
           const color = agents.find((a: Any) => a.id === m.agentId)?.color;
           return (
             <button key={m.id || m.seq} type="button" className="search-result-card" onClick={() => jump(m.seq)}>
@@ -96,7 +97,7 @@ export function SearchDrawer({
                   {color && <span className="dot" style={{ background: color }} />}
                   <b>{sender}</b>
                 </span>
-                <span className="jump-hint">定位楼层 →</span>
+                <span className="jump-hint">{T('定位楼层 →', 'Jump to →')}</span>
               </div>
               <p className="search-result-snippet"><Highlight text={hitSentence(plainText(m.content), q)} q={q} /></p>
             </button>
@@ -108,10 +109,11 @@ export function SearchDrawer({
 }
 
 const fmtTok = (n: Any) => {
-  if (typeof n !== 'number' || !Number.isFinite(n)) return '未知';
+  if (typeof n !== 'number' || !Number.isFinite(n)) return T('未知', 'N/A');
+  if (isEn) return Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M` : Math.abs(n) >= 10000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : n.toLocaleString('en-US');
   return Math.abs(n) >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, '')} 万` : n.toLocaleString();
 };
-const fmtUsd = (n: Any) => (typeof n === 'number' && Number.isFinite(n) ? `$${n.toFixed(2)}` : '未知');
+const fmtUsd = (n: Any) => (typeof n === 'number' && Number.isFinite(n) ? `$${n.toFixed(2)}` : T('未知', 'N/A'));
 
 export function ContextDrawer({ cur, g, agents, messages, reset, boot }: Any) {
   const sum = cur.contextSummary || {};
@@ -127,12 +129,12 @@ export function ContextDrawer({ cur, g, agents, messages, reset, boot }: Any) {
   return (
     <div className="drawer-section-list">
       <div className="ctx-sum">
-        <div><b>{maxSeq} 层</b><span>聊到这里</span></div>
-        <div title="本群公共消息大约多少 token；每个 AI 的工具记录不算在内"><b>{fmtTok(sum.totalPublicTokens)}</b><span>公共内容 token</span></div>
-        <div title="订阅通道按 API 价格折算，不是实际扣款"><b>{fmtUsd(sum.knownGroupCostUsd)}</b><span>已知花费</span></div>
+        <div><b>{T(`${maxSeq} 层`, `${maxSeq}`)}</b><span>{T('聊到这里', `message${maxSeq === 1 ? '' : 's'} so far`)}</span></div>
+        <div title={T('本群公共消息大约多少 token；每个 AI 的工具记录不算在内', "Approximate tokens in this group's public messages; each AI's tool logs aren't counted")}><b>{fmtTok(sum.totalPublicTokens)}</b><span>{T('公共内容 token', 'public tokens')}</span></div>
+        <div title={T('订阅通道按 API 价格折算，不是实际扣款', 'Subscription channels are priced at API rates, not actual charges')}><b>{fmtUsd(sum.knownGroupCostUsd)}</b><span>{T('已知花费', 'known cost')}</span></div>
       </div>
 
-      {!shown.length && <div className="empty-card">这个群还没有 AI 说过话。</div>}
+      {!shown.length && <div className="empty-card">{T('这个群还没有 AI 说过话。', "No AI has spoken in this group yet.")}</div>}
 
       {shown.map((a: Any) => {
         const per = sum.perAgent?.find((x: Any) => x.agentId === a.id) || {};
@@ -152,30 +154,30 @@ export function ContextDrawer({ cur, g, agents, messages, reset, boot }: Any) {
             <div className="row gap-2">
               <Face agent={a} size={26} />
               <b className="ctx-who-name">{a.handle}<small>{model}</small></b>
-              <button type="button" className="btn btn-secondary btn-xs" onClick={() => reset(a.id)} title="清掉这个 AI 的会话，从最新楼层重新开始读">
+              <button type="button" className="btn btn-secondary btn-xs" onClick={() => reset(a.id)} title={T('清掉这个 AI 的会话，从最新楼层重新开始读', "Clear this AI's session and start reading from the latest message")}>
                 <Icon name="refresh" size={12} />
-                重开会话
+                {T('重开会话', 'New session')}
               </button>
             </div>
-            {cap ? <div className={`ctx-bar ${pct >= 85 ? 'hot' : ''}`} role="img" aria-label={`已用 ${pct}%`}><i style={{ width: `${pct}%` }} /></div> : null}
+            {cap ? <div className={`ctx-bar ${pct >= 85 ? 'hot' : ''}`} role="img" aria-label={T(`已用 ${pct}%`, `${pct}% used`)}><i style={{ width: `${pct}%` }} /></div> : null}
             <p>
-              {used === null ? <><b>会话占用未知</b>，还没读到这个通道的数据</> : cap ? <><b>会话已用 {fmtTok(used)}</b>，上限 {fmtTok(cap)}（{pct}%）</> : <><b>会话已用 {fmtTok(used)}</b>，这个模型没有上限数据</>}
+              {used === null ? T(<><b>会话占用未知</b>，还没读到这个通道的数据</>, <><b>Session usage unknown</b>, no data from this channel yet</>) : cap ? T(<><b>会话已用 {fmtTok(used)}</b>，上限 {fmtTok(cap)}（{pct}%）</>, <><b>Session used {fmtTok(used)}</b> of {fmtTok(cap)} ({pct}%)</>) : T(<><b>会话已用 {fmtTok(used)}</b>，这个模型没有上限数据</>, <><b>Session used {fmtTok(used)}</b>, no limit data for this model</>)}
             </p>
             <p>
-              读到 <b>#{lastRead}</b>，
-              {unread > 0 ? <>落下 {unread} 层{per.pendingUnreadTokens > 0 ? `，约 ${fmtTok(per.pendingUnreadTokens)} token` : ''}，下次 @ 时补上</> : '没有落下的楼层'}
+              {T(<>读到 <b>#{lastRead}</b>，</>, <>Read up to <b>#{lastRead}</b>, </>)}
+              {unread > 0 ? T(<>落下 {unread} 层{per.pendingUnreadTokens > 0 ? `，约 ${fmtTok(per.pendingUnreadTokens)} token` : ''}，下次 @ 时补上</>, <>{unread} behind{per.pendingUnreadTokens > 0 ? ` (~${fmtTok(per.pendingUnreadTokens)} tokens)` : ''}, caught up on next @</>) : T('没有落下的楼层', 'fully caught up')}
             </p>
             <div className="ctx-mini">
-              <div title={a.isSubscription ? '按 API 价格折算，不是实际扣款' : 'API 计费估算'}><b>{fmtUsd(cost)}{per.unknownCostCalls > 0 ? '+' : ''}</b>{a.isSubscription ? '折算花费' : 'API 花费'}</div>
-              <div><b>{cache === null ? '未知' : `${cache}%`}</b>缓存命中</div>
-              <div><b>{per.callCount ?? 0} 次</b>回复</div>
-              <div title="工具记录只在这个 AI 自己的会话里，不进群聊公共内容"><b>{per.toolCallCount ?? 0} 次</b>用工具</div>
+              <div title={a.isSubscription ? T('按 API 价格折算，不是实际扣款', 'Priced at API rates, not actual charges') : T('API 计费估算', 'Estimated API billing')}><b>{fmtUsd(cost)}{per.unknownCostCalls > 0 ? '+' : ''}</b>{a.isSubscription ? T('折算花费', 'est. cost') : T('API 花费', 'API cost')}</div>
+              <div><b>{cache === null ? T('未知', 'N/A') : `${cache}%`}</b>{T('缓存命中', 'cache hits')}</div>
+              <div><b>{T(`${per.callCount ?? 0} 次`, `${per.callCount ?? 0}`)}</b>{T('回复', (per.callCount ?? 0) === 1 ? 'reply' : 'replies')}</div>
+              <div title={T('工具记录只在这个 AI 自己的会话里，不进群聊公共内容', "Tool logs stay in this AI's own session, not in the group's public context")}><b>{T(`${per.toolCallCount ?? 0} 次`, `${per.toolCallCount ?? 0}`)}</b>{T('用工具', (per.toolCallCount ?? 0) === 1 ? 'tool call' : 'tool calls')}</div>
             </div>
           </div>
         );
       })}
 
-      <p className="ctx-foot">订阅通道的花费按 API 价格折算，不是实际扣款；带「+」的表示有几次回复没拿到费用数据。</p>
+      <p className="ctx-foot">{T('订阅通道的花费按 API 价格折算，不是实际扣款；带「+」的表示有几次回复没拿到费用数据。', 'Subscription channel costs are priced at API rates, not actual charges. A “+” means some replies had no cost data.')}</p>
     </div>
   );
 }

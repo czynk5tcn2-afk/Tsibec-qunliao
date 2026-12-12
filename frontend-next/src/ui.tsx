@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, memo } from 'react';
 import MarkdownIt from 'markdown-it';
 import { renderAcknowledgedFiles } from './file-receipts.mjs';
+import { T } from './i18n.mjs';
 
 export type Any = any;
 
@@ -9,7 +10,7 @@ const userMd = new MarkdownIt({ html: false, linkify: true, breaks: true });
 const defaultFence = md.renderer.rules.fence!;
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const info = tokens[idx].info ? tokens[idx].info.trim().split(/\s+/)[0] : '';
-  return `<div class="code-wrap"><div class="code-bar"><span class="code-lang">${info || 'text'}</span><button class="copy-code" type="button">复制代码</button></div>${defaultFence(tokens, idx, options, env, self)}</div>`;
+  return `<div class="code-wrap"><div class="code-bar"><span class="code-lang">${info || 'text'}</span><button class="copy-code" type="button">${T('复制代码', 'Copy code')}</button></div>${defaultFence(tokens, idx, options, env, self)}</div>`;
 };
 
 userMd.renderer.rules.fence = md.renderer.rules.fence;
@@ -23,13 +24,13 @@ export const Markdown = memo(({ text, preserveBreaks = false, writtenFiles = [] 
       navigator.clipboard
         .writeText(code)
         .then(() => {
-          btn.textContent = '已复制 ✓';
+          btn.textContent = T('已复制 ✓', 'Copied ✓');
           setTimeout(() => {
-            btn.textContent = '复制代码';
+            btn.textContent = T('复制代码', 'Copy code');
           }, 1600);
         })
         .catch(() => {
-          btn.textContent = '复制失败';
+          btn.textContent = T('复制失败', 'Copy failed');
         });
     }}
     dangerouslySetInnerHTML={{
@@ -40,7 +41,7 @@ export const Markdown = memo(({ text, preserveBreaks = false, writtenFiles = [] 
   />
 ));
 
-export const money = (x: Any) => (typeof x === 'number' ? `$${x.toFixed(4)}` : '未知');
+export const money = (x: Any) => (typeof x === 'number' ? `$${x.toFixed(4)}` : T('未知', 'N/A'));
 
 export function avatarUrl(handle?: string): string {
   const h = (handle || '').toLowerCase();
@@ -472,10 +473,10 @@ export function SelectMenu({
   options,
   onChange,
   ariaLabel,
-  placeholder = '请选择',
+  placeholder = T('请选择', 'Select'),
   searchable = false,
   allowCustom = false,
-  searchPlaceholder = '搜索…',
+  searchPlaceholder = T('搜索…', 'Search…'),
   direction = 'down',
   align = 'left',
   prefix,
@@ -517,7 +518,7 @@ export function SelectMenu({
   );
   const filtered: SelectOption[] =
     allowCustom && q.trim() && !baseFiltered.some((o) => o.value.toLowerCase() === q.trim().toLowerCase())
-      ? [...baseFiltered, { value: q.trim(), label: q.trim(), sublabel: '自定义' }]
+      ? [...baseFiltered, { value: q.trim(), label: q.trim(), sublabel: T('自定义', 'Custom') }]
       : baseFiltered;
 
   useEffect(() => {
@@ -652,7 +653,7 @@ export function SelectMenu({
             </div>
           )}
           <div ref={listRef} className="ui-select-list">
-            {!filtered.length && <div className="ui-select-empty">无匹配项</div>}
+            {!filtered.length && <div className="ui-select-empty">{T('无匹配项', 'No matches')}</div>}
             {groups.map((grp) => (
               <div key={grp || '__default'} className="ui-select-group">
                 {grp && <div className="ui-select-group-title">{grp}</div>}
@@ -691,7 +692,7 @@ export function SelectMenu({
             ))}
             {folding && foldCount > 0 && (
               <button type="button" className="ui-select-fold" onMouseDown={(e) => e.preventDefault()} onClick={() => setUnfolded(true)}>
-                <span>{foldGroup} · {foldCount} 个</span>
+                <span>{T(`${foldGroup} · ${foldCount} 个`, `${foldGroup} · ${foldCount}`)}</span>
                 <Icon name="chevronDown" size={13} />
               </button>
             )}
@@ -743,7 +744,7 @@ export function Dialog({ spec, close }: Any) {
       >
         <div className="dialog-head">
           <h2>{spec.title}</h2>
-          <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label="关闭对话框" onClick={() => close(null)}>
+          <button type="button" className="btn btn-ghost btn-sm icon-only" aria-label={T('关闭对话框', 'Close dialog')} onClick={() => close(null)}>
             <Icon name="close" size={15} />
           </button>
         </div>
@@ -775,10 +776,10 @@ export function Dialog({ spec, close }: Any) {
         ))}
         <div className="row end gap-2 pt-1">
           <button type="button" className="btn btn-secondary" onClick={() => close(null)}>
-            取消
+            {T('取消', 'Cancel')}
           </button>
           <button className={`btn ${spec.danger ? 'btn-danger' : 'btn-primary'}`} type="submit">
-            {spec.confirmText || '确定'}
+            {spec.confirmText || T('确定', 'OK')}
           </button>
         </div>
       </form>
@@ -787,10 +788,10 @@ export function Dialog({ spec, close }: Any) {
 }
 
 // Public CLI messages only, never private reasoning or tool payloads.
-export function PublicProgress({ entries = [], label = '过程说明' }: { entries?: Any[]; label?: string }) {
+export function PublicProgress({ entries = [], label = T('过程说明', 'Progress notes') }: { entries?: Any[]; label?: string }) {
   if (!entries.length) return null;
   return <section className="public-progress" aria-label={label}><div className="public-progress-label">{label}</div>{entries.map((entry, i) => <div className="public-progress-entry" key={entry.id || i}><Markdown text={entry.text} preserveBreaks /></div>)}</section>;
 }
 export function LivePublicProgress({ live }: Any) {
-  return <>{(live.publicProgress || []).map((p: Any) => <PublicProgress key={p.callId} entries={p.entries} label={`${p.handle} · ${p.interrupted ? '未完成回复的过程说明' : '正在回复 · 过程说明'}`} />)}</>;
+  return <>{(live.publicProgress || []).map((p: Any) => <PublicProgress key={p.callId} entries={p.entries} label={`${p.handle} · ${p.interrupted ? T('未完成回复的过程说明', 'Progress notes from an unfinished reply') : T('正在回复 · 过程说明', 'Replying · Progress notes')}`} />)}</>;
 }
